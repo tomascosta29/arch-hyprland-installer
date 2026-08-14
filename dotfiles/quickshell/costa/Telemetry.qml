@@ -17,9 +17,17 @@ Singleton {
     property string vramTotal: "…"
     property string gpuPower: ""
     property string gpuFan: ""
+    property string loadAvg: ""
+    property int swapUsedGib: 0
+    property int swapTotalGib: 0
     property string weather: ""
+    property string weatherCondition: ""
+    property string weatherSunrise: ""
+    property string weatherSunset: ""
     property int diskFreeGib: 0
+    property int diskTotalGib: 0
     property real zramUsedBytes: 0
+    property int uptimeSeconds: 0
     property string connectivity: "checking"
     property string networkInterface: ""
     property int latencyMs: 0
@@ -32,6 +40,14 @@ Singleton {
         if (proc.running)
             return;
         proc.running = true;
+    }
+
+    function refreshAll() {
+        root.restart(systemProc);
+        root.restart(statusProc);
+        root.restart(packageProc);
+        root.restart(weatherProc);
+        Observatory.refresh();
     }
 
     function updateSystem(payload) {
@@ -62,6 +78,9 @@ Singleton {
             root.vramTotal = sample.vram_total || "—";
             root.gpuPower = sample.gpu_power || "";
             root.gpuFan = sample.gpu_fan || "";
+            root.loadAvg = sample.load_avg || "";
+            root.swapUsedGib = Number(sample.swap_used) || 0;
+            root.swapTotalGib = Number(sample.swap_total) || 0;
         } catch (error) {
             console.warn("System telemetry parse failed:", error);
         }
@@ -71,13 +90,47 @@ Singleton {
         try {
             const sample = JSON.parse(payload.trim());
             root.diskFreeGib = Number(sample.disk_free_gib) || 0;
+            root.diskTotalGib = Number(sample.disk_total_gib) || 0;
             root.zramUsedBytes = Number(sample.zram_used_bytes) || 0;
             root.connectivity = sample.connectivity || "checking";
             root.networkInterface = sample.interface || "";
             root.latencyMs = Number(sample.latency_ms) || 0;
+            root.uptimeSeconds = Number(sample.uptime_seconds) || 0;
         } catch (error) {
             console.warn("Status telemetry parse failed:", error);
         }
+    }
+
+    function updateWeather(payload) {
+        const text = (payload || "").trim();
+        if (!text) {
+            root.weather = "";
+            root.weatherCondition = "";
+            root.weatherSunrise = "";
+            root.weatherSunset = "";
+            return;
+        }
+
+        try {
+            const sample = JSON.parse(text);
+            root.weather = sample.temp || "";
+            root.weatherCondition = sample.condition || "";
+            root.weatherSunrise = root.trimClock(sample.sunrise || "");
+            root.weatherSunset = root.trimClock(sample.sunset || "");
+        } catch (error) {
+            // Legacy plain-temp fallback if an older weather script is still deployed.
+            root.weather = text;
+            root.weatherCondition = "";
+            root.weatherSunrise = "";
+            root.weatherSunset = "";
+        }
+    }
+
+    function trimClock(value) {
+        const text = String(value || "").trim();
+        if (text.length >= 5 && text[2] === ":")
+            return text.slice(0, 5);
+        return text;
     }
 
     function updatePackages(payload) {
@@ -95,7 +148,7 @@ Singleton {
     Process {
         id: systemProc
 
-        command: ["bash", Quickshell.env("HOME") + "/.config/quickshell/costa/scripts/system-telemetry"]
+        command: ["bash", Quickshell.env("HOME") + "/.config/quickshell/costa/scripts/telemetry", "system"]
         running: true
         stdout: StdioCollector {
             onStreamFinished: root.updateSystem(text)
@@ -108,14 +161,14 @@ Singleton {
         command: ["bash", Quickshell.env("HOME") + "/.config/quickshell/costa/scripts/weather"]
         running: true
         stdout: StdioCollector {
-            onStreamFinished: root.weather = text.trim()
+            onStreamFinished: root.updateWeather(text)
         }
     }
 
     Process {
         id: statusProc
 
-        command: [Quickshell.env("HOME") + "/.config/quickshell/costa/scripts/status-telemetry"]
+        command: ["bash", Quickshell.env("HOME") + "/.config/quickshell/costa/scripts/telemetry", "status"]
         running: true
         stdout: StdioCollector {
             onStreamFinished: root.updateStatus(text)

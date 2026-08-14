@@ -97,7 +97,7 @@ Singleton {
     Process {
         id: snapshotProcess
 
-        command: [Quickshell.env("HOME") + "/.config/quickshell/costa/scripts/observatory-snapshot"]
+        command: ["bash", Quickshell.env("HOME") + "/.config/quickshell/costa/scripts/telemetry", "observatory"]
         running: true
         onStarted: root.refreshStartedAt = Date.now()
         onExited: (exitCode, exitStatus) => {

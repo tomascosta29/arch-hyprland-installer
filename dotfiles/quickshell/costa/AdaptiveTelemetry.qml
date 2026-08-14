@@ -3,6 +3,8 @@ import QtQuick
 Rectangle {
     id: root
 
+    property string screenName: ""
+
     readonly property real cpuTempValue: Number.parseFloat(Telemetry.cpuTemp || "") || 0
     readonly property real gpuTempValue: Number.parseFloat(Telemetry.gpuTemp || "") || 0
     readonly property real gpuUsageValue: Number.parseFloat(Telemetry.gpu || "") || 0
@@ -10,29 +12,30 @@ Rectangle {
     readonly property bool showZram: Telemetry.zramUsedBytes >= 256 * 1024 * 1024
     readonly property bool online: Telemetry.connectivity === "online"
 
-    implicitWidth: telemetryRow.implicitWidth + 18
+    implicitWidth: telemetryRow.implicitWidth + 22
     implicitHeight: 36
     radius: height / 2
-    color: Qt.rgba(Colors.softBlue.r, Colors.softBlue.g, Colors.softBlue.b, 0.15)
+    color: pillMouse.containsMouse
+        ? Qt.rgba(Colors.softBlue.r, Colors.softBlue.g, Colors.softBlue.b, 0.22)
+        : Qt.rgba(Colors.softBlue.r, Colors.softBlue.g, Colors.softBlue.b, 0.15)
 
-    function rateText(bytesPerSecond) {
-        if (bytesPerSecond < 1024)
-            return Math.round(bytesPerSecond) + "B";
-        if (bytesPerSecond < 1024 * 1024)
-            return (bytesPerSecond / 1024).toFixed(bytesPerSecond < 10240 ? 1 : 0) + "K";
-        return (bytesPerSecond / 1024 / 1024).toFixed(1) + "M";
+    TelemetryPopup {
+        id: telemetryPopup
+
+        anchorItem: root
+        screenName: root.screenName
     }
 
     function weatherText(value) {
         return (value || "—").replace("°C", "°");
     }
 
-    function temperatureColor(value, warm, hot) {
+    function temperatureColor(value, warm, hot, fallback) {
         if (value >= hot)
             return Colors.red;
         if (value >= warm)
             return Colors.yellow;
-        return Colors.foreground;
+        return fallback;
     }
 
     function connectivityText() {
@@ -61,143 +64,144 @@ Rectangle {
         }
     }
 
-    function byteText(bytes) {
-        if (bytes < 1024 * 1024 * 1024)
-            return (bytes / 1024 / 1024).toFixed(0) + "M";
-        return (bytes / 1024 / 1024 / 1024).toFixed(1) + "G";
+    function diskColor() {
+        if (Telemetry.diskFreeGib > 0 && Telemetry.diskFreeGib <= 20)
+            return Colors.red;
+        if (Telemetry.diskFreeGib > 0 && Telemetry.diskFreeGib <= 50)
+            return Colors.yellow;
+        return Colors.softGreen;
     }
 
-    component Divider: Rectangle {
-        anchors.verticalCenter: parent.verticalCenter
-        width: 1
-        height: 16
-        color: Qt.rgba(Colors.foreground.r, Colors.foreground.g, Colors.foreground.b, 0.14)
+    function updatesColor() {
+        if (Telemetry.updateState === "error")
+            return Colors.red;
+        if (Telemetry.updates >= 50)
+            return Colors.yellow;
+        if (Telemetry.updates > 0)
+            return Colors.accent;
+        return Colors.foregroundDim;
     }
 
-    component MetricIcon: Text {
-        anchors.verticalCenter: parent.verticalCenter
-        color: Colors.foregroundDim
-        font.family: "JetBrainsMono Nerd Font"
-        font.pixelSize: 16
+    component MetricGroup: Row {
+        property color accent: Colors.accent
+        property string icon: ""
+        spacing: 5
+
+        Text {
+            anchors.verticalCenter: parent.verticalCenter
+            visible: icon !== ""
+            text: icon
+            color: accent
+            font.family: "JetBrainsMono Nerd Font"
+            font.pixelSize: 15
+        }
     }
 
-    component MetricLabel: Text {
+    component PrimaryValue: Text {
+        property color accent: Colors.foreground
         anchors.verticalCenter: parent.verticalCenter
-        color: Colors.foregroundDim
-        font.family: "JetBrainsMono Nerd Font"
-        font.pixelSize: 11
-        font.weight: Font.DemiBold
-    }
-
-    component MetricValue: Text {
-        anchors.verticalCenter: parent.verticalCenter
-        color: Colors.foreground
+        color: accent
         font.family: "JetBrainsMono Nerd Font"
         font.pixelSize: 13
         font.weight: Font.DemiBold
+    }
+
+    component SecondaryValue: Text {
+        property color accent: Colors.foreground
+        anchors.verticalCenter: parent.verticalCenter
+        color: Qt.rgba(accent.r, accent.g, accent.b, 0.78)
+        font.family: "JetBrainsMono Nerd Font"
+        font.pixelSize: 12
+        font.weight: Font.Medium
     }
 
     Row {
         id: telemetryRow
 
         anchors.centerIn: parent
-        spacing: 9
+        spacing: 14
 
-        Row {
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: 5
+        MetricGroup {
+            accent: Colors.cyan
+            icon: "󰖐"
 
-            MetricIcon {
-                text: "󰖐"
-                color: Colors.cyan
-            }
-            MetricValue {
+            PrimaryValue {
+                accent: Colors.cyan
                 text: root.weatherText(Telemetry.weather)
-                color: Colors.cyan
             }
         }
 
-        Divider {}
+        MetricGroup {
+            accent: Colors.accent
+            icon: "󰻠"
 
-        Row {
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: 5
-
-            MetricIcon { text: "󰻠" }
-            MetricLabel { text: "CPU" }
-            MetricValue { text: Telemetry.cpu }
-            MetricValue {
-                text: "· " + Telemetry.cpuTemp
-                color: root.temperatureColor(root.cpuTempValue, 75, 85)
+            PrimaryValue {
+                accent: Colors.accent
+                text: Telemetry.cpu
+            }
+            SecondaryValue {
+                accent: root.temperatureColor(root.cpuTempValue, 75, 85, Colors.accent)
+                text: Telemetry.cpuTemp
             }
         }
 
-        Divider {}
+        MetricGroup {
+            accent: Colors.lavender
+            icon: "󰍛"
 
-        Row {
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: 5
-
-            MetricIcon { text: "󰍛" }
-            MetricLabel { text: "RAM" }
-            MetricValue { text: Telemetry.memUsed + "/" + Telemetry.memTotal }
-            MetricValue {
+            PrimaryValue {
+                accent: Colors.lavender
+                text: Telemetry.memUsed + "/" + Telemetry.memTotal
+            }
+            SecondaryValue {
                 visible: root.showZram
-                text: "· Z " + root.byteText(Telemetry.zramUsedBytes)
-                color: Colors.yellow
+                accent: Colors.yellow
+                text: "Z " + Format.byteText(Telemetry.zramUsedBytes)
             }
         }
 
-        Divider {
+        MetricGroup {
             visible: Profile.telemetryGpu
-            width: visible ? 1 : 0
-        }
+            accent: Colors.softPeach
+            icon: "󰢮"
 
-        Row {
-            anchors.verticalCenter: parent.verticalCenter
-            visible: Profile.telemetryGpu
-            spacing: 5
-
-            MetricIcon { text: "󰢮" }
-            MetricLabel { text: "GPU" }
-            MetricValue { text: Telemetry.gpu }
-            MetricValue {
-                text: "· " + Telemetry.gpuTemp
-                color: root.temperatureColor(root.gpuTempValue, 80, 90)
+            PrimaryValue {
+                accent: Colors.softPeach
+                text: Telemetry.gpu
             }
-            MetricValue {
-                text: "· " + Telemetry.vramUsed + "/" + Telemetry.vramTotal
+            SecondaryValue {
+                accent: root.temperatureColor(root.gpuTempValue, 80, 90, Colors.softPeach)
+                text: Telemetry.gpuTemp
             }
-            MetricValue {
+            SecondaryValue {
+                accent: Colors.softPeach
+                text: Telemetry.vramUsed + "/" + Telemetry.vramTotal
+            }
+            SecondaryValue {
                 visible: root.showGpuDetail && Telemetry.gpuPower !== ""
-                text: "· " + Telemetry.gpuPower
-                color: Colors.lavender
+                accent: Colors.lavender
+                text: Telemetry.gpuPower
             }
-            MetricValue {
+            SecondaryValue {
                 visible: root.showGpuDetail && Telemetry.gpuFan !== ""
-                text: "· " + Telemetry.gpuFan
-                color: Colors.lavender
+                accent: Colors.lavender
+                text: Telemetry.gpuFan
             }
         }
 
-        Divider {}
+        MetricGroup {
+            accent: root.diskColor()
+            icon: "󰋊"
 
-        Row {
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: 5
-
-            MetricIcon { text: "󰋊" }
-            MetricValue {
+            PrimaryValue {
+                accent: root.diskColor()
                 text: Telemetry.diskFreeGib > 0 ? Telemetry.diskFreeGib + "G free" : "—"
-                color: Telemetry.diskFreeGib > 0 && Telemetry.diskFreeGib <= 20 ? Colors.red : Telemetry.diskFreeGib > 0 && Telemetry.diskFreeGib <= 50 ? Colors.yellow : Colors.foreground
             }
         }
 
-        Divider {}
-
-        Row {
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: 6
+        MetricGroup {
+            accent: root.connectivityColor()
+            icon: ""
 
             Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
@@ -206,42 +210,46 @@ Rectangle {
                 radius: width / 2
                 color: root.connectivityColor()
             }
-            MetricValue {
+            PrimaryValue {
                 visible: root.online
-                text: "↓" + root.rateText(Observatory.healthy ? Observatory.networkRx : 0)
-                color: Colors.cyan
+                accent: Colors.cyan
+                text: "↓" + Format.rateText(Observatory.healthy ? Observatory.networkRx : 0)
             }
-            MetricValue {
+            PrimaryValue {
                 visible: root.online
-                text: "↑" + root.rateText(Observatory.healthy ? Observatory.networkTx : 0)
-                color: Colors.lavender
+                accent: Colors.lavender
+                text: "↑" + Format.rateText(Observatory.healthy ? Observatory.networkTx : 0)
             }
-            MetricValue {
+            PrimaryValue {
                 visible: !root.online
+                accent: root.connectivityColor()
                 text: root.connectivityText()
-                color: root.connectivityColor()
             }
-            MetricValue {
+            SecondaryValue {
                 visible: root.online && Telemetry.latencyMs >= 200
-                text: "· " + Telemetry.latencyMs + "ms"
-                color: Telemetry.latencyMs >= 500 ? Colors.red : Colors.yellow
+                accent: Telemetry.latencyMs >= 500 ? Colors.red : Colors.yellow
+                text: Telemetry.latencyMs + "ms"
             }
         }
 
-        Divider {}
+        MetricGroup {
+            accent: root.updatesColor()
+            icon: "󰏔"
 
-        Row {
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: 5
-
-            MetricIcon {
-                text: "󰏔"
-                color: Telemetry.updateState === "error" ? Colors.red : Colors.foregroundDim
-            }
-            MetricValue {
+            PrimaryValue {
+                accent: root.updatesColor()
                 text: Telemetry.updateState === "error" ? "!" : Telemetry.updates
-                color: Telemetry.updates >= 50 ? Colors.yellow : Colors.foreground
             }
         }
+    }
+
+    MouseArea {
+        id: pillMouse
+
+        z: 1
+        anchors.fill: parent
+        hoverEnabled: true
+        cursorShape: Qt.PointingHandCursor
+        onClicked: telemetryPopup.toggle()
     }
 }

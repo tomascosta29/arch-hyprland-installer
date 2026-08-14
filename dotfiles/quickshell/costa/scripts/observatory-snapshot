@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/hwmon.sh
+source "${SCRIPT_DIR}/lib/hwmon.sh"
+
 runtime_base="${XDG_RUNTIME_DIR:-/tmp}"
 state_dir="${runtime_base}/quickshell-costa"
 state_file="${state_dir}/network-state"
@@ -278,25 +282,7 @@ done < <(
   ' <<< "${streams}" 2>/dev/null || true
 )
 
-interface="$(
-  ip -j -4 route show default 2>/dev/null \
-    | jq -r 'sort_by(.metric // 0) | map(select(.dev != "lo")) | .[0].dev // empty' 2>/dev/null \
-    || true
-)"
-if [[ -z "${interface}" ]]; then
-  interface="$(
-    ip -j -6 route show default 2>/dev/null \
-      | jq -r 'sort_by(.metric // 0) | map(select(.dev != "lo")) | .[0].dev // empty' 2>/dev/null \
-      || true
-  )"
-fi
-if [[ -z "${interface}" ]]; then
-  interface="$(
-    awk '$2 == "00000000" && $1 != "lo" { print $8, $1 }' /proc/net/route 2>/dev/null \
-      | sort -n \
-      | awk 'NR == 1 { print $2 }'
-  )"
-fi
+interface="$(default_route_interface)"
 rx_bps=0
 tx_bps=0
 if [[ -n "${interface}" && -r "/sys/class/net/${interface}/statistics/rx_bytes" ]]; then

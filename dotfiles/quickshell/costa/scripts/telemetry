@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Unified Quickshell telemetry entrypoint.
+#
+# Modes:
+#   system      — bar CPU/GPU/memory sample (JSON)
+#   status      — disk / connectivity / uptime (JSON)
+#   dashboard   — full telemetry popup payload (JSON)
+#   observatory — secondary-bar window / git context (JSON)
+
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+MODE="${1:-}"
+
+usage() {
+  printf 'Usage: telemetry system|status|dashboard|observatory\n' >&2
+}
+
+case "${MODE}" in
+  -h | --help | help)
+    usage
+    exit 0
+    ;;
+  system)
+    # shellcheck source=lib/hwmon.sh
+    source "${SCRIPT_DIR}/lib/hwmon.sh"
+    # shellcheck source=lib/collect.sh
+    source "${SCRIPT_DIR}/lib/collect.sh"
+    emit_system_json
+    ;;
+  status)
+    # shellcheck source=lib/hwmon.sh
+    source "${SCRIPT_DIR}/lib/hwmon.sh"
+    # shellcheck source=lib/collect.sh
+    source "${SCRIPT_DIR}/lib/collect.sh"
+    emit_status_json
+    ;;
+  dashboard)
+    exec bash "${SCRIPT_DIR}/telemetry-dashboard"
+    ;;
+  observatory)
+    exec bash "${SCRIPT_DIR}/observatory-snapshot"
+    ;;
+  *)
+    usage
+    exit 1
+    ;;
+esac

@@ -1,0 +1,349 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/hwmon.sh
+source "${SCRIPT_DIR}/lib/hwmon.sh"
+
+runtime_base="${XDG_RUNTIME_DIR:-/tmp}"
+state_dir="${runtime_base}/quickshell-costa"
+cpu_state="${state_dir}/cpu-cores-state"
+net_state="${state_dir}/net-if-state"
+mkdir -p "${state_dir}"
+
+hostname="$(cat /proc/sys/kernel/hostname 2>/dev/null || echo localhost)"
+kernel="$(uname -r)"
+cpu_model="$(awk -F: '/model name/ { gsub(/^ +/, "", $2); print $2; exit }' /proc/cpuinfo)"
+cores="$(nproc 2>/dev/null || echo 1)"
+read -r load_1 load_5 load_15 _ _ < /proc/loadavg
+
+uptime_seconds=0
+read -r uptime_seconds _ < /proc/uptime
+uptime_seconds="${uptime_seconds%.*}"
+[[ "${uptime_seconds}" =~ ^[0-9]+$ ]] || uptime_seconds=0
+
+cpu_mhz=0
+if [[ -r /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq ]]; then
+  read -r cpu_mhz < /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq
+  cpu_mhz=$((cpu_mhz / 1000))
+fi
+
+mem_json="$(
+  awk '
+    /MemTotal:/ { total = $2 }
+    /MemAvailable:/ { available = $2 }
+    /MemFree:/ { free = $2 }
+    /Buffers:/ { buffers = $2 }
+    /^Cached:/ { cached = $2 }
+    /SwapTotal:/ { swap_total = $2 }
+    /SwapFree:/ { swap_free = $2 }
+    END {
+      used = total - available
+      printf "{\"total_kb\":%d,\"used_kb\":%d,\"available_kb\":%d,\"free_kb\":%d,\"buffers_kb\":%d,\"cached_kb\":%d,\"swap_total_kb\":%d,\"swap_used_kb\":%d}",
+        total+0, used+0, available+0, free+0, buffers+0, cached+0, swap_total+0, (swap_total-swap_free)+0
+    }
+  ' /proc/meminfo
+)"
+
+zram_used=0
+if [[ -r /sys/block/zram0/mm_stat ]]; then
+  read -r zram_used _ < /sys/block/zram0/mm_stat
+  [[ "${zram_used}" =~ ^[0-9]+$ ]] || zram_used=0
+fi
+
+cpu_cores='[]'
+timestamp_now="$(date +%s%3N)"
+declare -A prev_idle=()
+declare -A prev_total=()
+
+if [[ -r "${cpu_state}" ]]; then
+  while read -r core idle total; do
+    [[ "${core}" =~ ^[0-9]+$ ]] || continue
+    prev_idle["${core}"]="${idle}"
+    prev_total["${core}"]="${total}"
+  done < "${cpu_state}"
+fi
+
+: > "${cpu_state}"
+core_lines=()
+while read -r line; do
+  [[ "${line}" == cpu[0-9]* ]] || continue
+  core_lines+=("${line}")
+done < /proc/stat
+
+core_index=0
+for line in "${core_lines[@]}"; do
+  read -r cpu_name user nice system idle iowait irq softirq steal _ <<< "${line}"
+  total=$((user + nice + system + idle + iowait + irq + softirq + steal))
+  idle_sum=$((idle + iowait))
+  printf '%s %s %s\n' "${core_index}" "${idle_sum}" "${total}" >> "${cpu_state}"
+
+  usage=0
+  if [[ -n "${prev_total[${core_index}]:-}" ]]; then
+    total_delta=$((total - prev_total[${core_index}]))
+    idle_delta=$((idle_sum - prev_idle[${core_index}]))
+    if (( total_delta > 0 )); then
+      usage=$(( (total_delta - idle_delta) * 100 / total_delta ))
+      (( usage < 0 )) && usage=0
+      (( usage > 100 )) && usage=100
+    fi
+  fi
+
+  cpu_cores="$(
+    jq -cn --argjson cores "${cpu_cores}" \
+      --argjson index "${core_index}" \
+      --argjson usage "${usage}" \
+      '$cores + [{index: $index, usage: $usage}]'
+  )"
+  ((core_index++))
+done
+
+gpu_json='null'
+
+if detect_amd_gpu; then
+  gpu_json="$(
+    jq -cn \
+      --argjson usage "${GPU_BUSY_RAW:-0}" \
+      --argjson vram_used "${VRAM_USED_RAW:-0}" \
+      --argjson vram_total "${VRAM_TOTAL_RAW:-0}" \
+      --argjson temp_mc "${GPU_TEMP_RAW:-0}" \
+      --argjson power_uw "${GPU_POWER_RAW:-0}" \
+      --argjson fan_rpm "${GPU_FAN_RAW:-0}" \
+      '{
+        usage: $usage,
+        vram_used_bytes: $vram_used,
+        vram_total_bytes: $vram_total,
+        temp_c: (if $temp_mc > 0 then ($temp_mc / 1000) else 0 end),
+        power_w: (if $power_uw > 0 then ($power_uw / 1000000) else 0 end),
+        fan_rpm: $fan_rpm
+      }'
+  )"
+fi
+
+cpu_temp_raw="$(read_cpu_temp_raw)"
+if [[ "${cpu_temp_raw}" =~ ^[0-9]+$ ]]; then
+  cpu_temp=$((cpu_temp_raw / 1000))
+else
+  cpu_temp=0
+fi
+
+sensors='[]'
+for sensor in /sys/class/hwmon/hwmon*; do
+  [[ -d "${sensor}" ]] || continue
+  sensor_name=""
+  [[ -r "${sensor}/name" ]] && read -r sensor_name < "${sensor}/name"
+  for input in "${sensor}"/temp*_input; do
+    [[ -r "${input}" ]] || continue
+    label_file="${input%_input}_label"
+    label="${sensor_name}"
+    [[ -r "${label_file}" ]] && read -r label < "${label_file}"
+    value=0
+    read -r value < "${input}" 2>/dev/null || value=0
+    [[ "${value}" =~ ^[0-9]+$ && "${value}" -gt 0 ]] || continue
+    sensors="$(
+      jq -cn --argjson arr "${sensors}" \
+        --arg name "${label}" \
+        --argjson temp_c "$((value / 1000))" \
+        '$arr + [{name: $name, temp_c: $temp_c}]'
+    )"
+  done
+  for input in "${sensor}"/fan*_input; do
+    [[ -r "${input}" ]] || continue
+    label_file="${input%_input}_label"
+    label="Fan"
+    [[ -r "${label_file}" ]] && read -r label < "${label_file}"
+    value=0
+    read -r value < "${input}" 2>/dev/null || value=0
+    [[ "${value}" =~ ^[0-9]+$ && "${value}" -gt 0 ]] || continue
+    sensors="$(
+      jq -cn --argjson arr "${sensors}" \
+        --arg name "${label}" \
+        --argjson rpm "${value}" \
+        '$arr + [{name: $name, fan_rpm: $rpm}]'
+    )"
+  done
+done
+
+mounts="$(
+  df -BG --output=target,size,used,avail,pcent -x tmpfs -x devtmpfs -x squashfs 2>/dev/null |
+    awk 'NR > 1 {
+      gsub(/G/, "", $2); gsub(/G/, "", $3); gsub(/G/, "", $4); gsub(/%/, "", $5);
+      printf "{\"mount\":\"%s\",\"size_gib\":%s,\"used_gib\":%s,\"avail_gib\":%s,\"percent\":%s}\n", $1, $2, $3, $4, $5
+    }' | jq -s '.'
+)"
+
+declare -A net_rx_prev=()
+declare -A net_tx_prev=()
+declare -A net_ts_prev=()
+if [[ -r "${net_state}" ]]; then
+  while read -r iface rx tx ts; do
+    net_rx_prev["${iface}"]="${rx}"
+    net_tx_prev["${iface}"]="${tx}"
+    net_ts_prev["${iface}"]="${ts}"
+  done < "${net_state}"
+fi
+
+: > "${net_state}"
+interfaces='[]'
+while IFS= read -r iface; do
+  [[ -n "${iface}" && "${iface}" != "lo" ]] || continue
+  state="$(cat "/sys/class/net/${iface}/operstate" 2>/dev/null || echo unknown)"
+  rx=0
+  tx=0
+  [[ -r "/sys/class/net/${iface}/statistics/rx_bytes" ]] && read -r rx < "/sys/class/net/${iface}/statistics/rx_bytes"
+  [[ -r "/sys/class/net/${iface}/statistics/tx_bytes" ]] && read -r tx < "/sys/class/net/${iface}/statistics/tx_bytes"
+  printf '%s %s %s %s\n' "${iface}" "${rx}" "${tx}" "${timestamp_now}" >> "${net_state}"
+
+  rx_bps=0
+  tx_bps=0
+  if [[ -n "${net_rx_prev[${iface}]:-}" && -n "${net_ts_prev[${iface}]:-}" ]]; then
+    elapsed=$((timestamp_now - net_ts_prev[${iface}]))
+    if (( elapsed > 0 )); then
+      rx_bps=$(( (rx - net_rx_prev[${iface}]) * 1000 / elapsed ))
+      tx_bps=$(( (tx - net_tx_prev[${iface}]) * 1000 / elapsed ))
+      (( rx_bps >= 0 )) || rx_bps=0
+      (( tx_bps >= 0 )) || tx_bps=0
+    fi
+  fi
+
+  ipv4="$(ip -j -4 addr show dev "${iface}" 2>/dev/null | jq -r '[.[]?.addr_info[]? | select(.family=="inet") | .local] | join(",")' 2>/dev/null || true)"
+  ipv6="$(ip -j -6 addr show dev "${iface}" 2>/dev/null | jq -r '[.[]?.addr_info[]? | select(.family=="inet6" and (.local | startswith("fe80") | not)) | .local] | join(",")' 2>/dev/null || true)"
+
+  interfaces="$(
+    jq -cn --argjson arr "${interfaces}" \
+      --arg name "${iface}" \
+      --arg state "${state}" \
+      --arg ipv4 "${ipv4}" \
+      --arg ipv6 "${ipv6}" \
+      --argjson rx_bps "${rx_bps}" \
+      --argjson tx_bps "${tx_bps}" \
+      --argjson rx_bytes "${rx}" \
+      --argjson tx_bytes "${tx}" \
+      '$arr + [{
+        name: $name,
+        state: $state,
+        ipv4: $ipv4,
+        ipv6: $ipv6,
+        rx_bps: $rx_bps,
+        tx_bps: $tx_bps,
+        rx_bytes: $rx_bytes,
+        tx_bytes: $tx_bytes
+      }]'
+  )"
+done < <(ls /sys/class/net 2>/dev/null)
+
+top_cpu="$(
+  ps -eo pid=,pcpu=,pmem=,rss=,comm= --sort=-pcpu 2>/dev/null |
+    head -8 |
+    while read -r pid cpu mem rss comm; do
+      jq -cn \
+        --argjson pid "${pid}" \
+        --argjson cpu "${cpu}" \
+        --argjson mem "${mem}" \
+        --argjson rss_kb "${rss}" \
+        --arg name "${comm}" \
+        '{pid: $pid, cpu: $cpu, mem: $mem, rss_kb: $rss_kb, name: $name}'
+    done | jq -s '.'
+)"
+
+top_mem="$(
+  ps -eo pid=,pcpu=,pmem=,rss=,comm= --sort=-rss 2>/dev/null |
+    head -8 |
+    while read -r pid cpu mem rss comm; do
+      jq -cn \
+        --argjson pid "${pid}" \
+        --argjson cpu "${cpu}" \
+        --argjson mem "${mem}" \
+        --argjson rss_kb "${rss}" \
+        --arg name "${comm}" \
+        '{pid: $pid, cpu: $cpu, mem: $mem, rss_kb: $rss_kb, name: $name}'
+    done | jq -s '.'
+)"
+
+monitors="$(hyprctl -j monitors 2>/dev/null | jq -c . 2>/dev/null || printf '[]')"
+clients="$(hyprctl -j clients 2>/dev/null | jq -c . 2>/dev/null || printf '[]')"
+workspaces="$(hyprctl -j workspaces 2>/dev/null | jq -c . 2>/dev/null || printf '[]')"
+
+session="$(
+  jq -cn \
+    --argjson monitors "${monitors}" \
+    --argjson clients "${clients}" \
+    --argjson workspaces "${workspaces}" \
+    '{
+      monitors: [
+        $monitors[] | . as $m | {
+          name: $m.name,
+          description: ($m.description // $m.name),
+          focused: ($m.focused // false),
+          width: $m.width,
+          height: $m.height,
+          refresh_rate: ($m.refreshRate // 0),
+          scale: ($m.scale // 1),
+          workspace: $m.activeWorkspace.id,
+          windows: ([$clients[] | select(.mapped and (.hidden | not) and .monitor == $m.id)] | length)
+        }
+      ],
+      workspaces: [
+        $workspaces[] | {
+          id: .id,
+          name: .name,
+          monitor: .monitor,
+          windows: .windows
+        }
+      ],
+      focused: (
+        $clients
+        | map(select(.focused))
+        | if length > 0 then .[0] | {
+            class: (.class // .initialClass // ""),
+            title: (.title // ""),
+            workspace: .workspace.id,
+            monitor: .monitor,
+            pid: .pid,
+            fullscreen: (.fullscreen // false)
+          } else null end
+      )
+    }'
+)"
+
+jq -cn \
+  --arg hostname "${hostname}" \
+  --arg kernel "${kernel}" \
+  --arg cpu_model "${cpu_model}" \
+  --argjson cores "${cores}" \
+  --argjson load_1 "${load_1}" \
+  --argjson load_5 "${load_5}" \
+  --argjson load_15 "${load_15}" \
+  --argjson uptime_seconds "${uptime_seconds}" \
+  --argjson cpu_mhz "${cpu_mhz}" \
+  --argjson cpu_temp_c "${cpu_temp}" \
+  --argjson memory "${mem_json}" \
+  --argjson zram_used_bytes "${zram_used}" \
+  --argjson cpu_cores "${cpu_cores}" \
+  --argjson gpu "${gpu_json}" \
+  --argjson sensors "${sensors}" \
+  --argjson mounts "${mounts}" \
+  --argjson interfaces "${interfaces}" \
+  --argjson top_cpu "${top_cpu}" \
+  --argjson top_mem "${top_mem}" \
+  --argjson session "${session}" \
+  '{
+    hostname: $hostname,
+    kernel: $kernel,
+    cpu_model: $cpu_model,
+    cores: $cores,
+    load: [$load_1, $load_5, $load_15],
+    uptime_seconds: $uptime_seconds,
+    cpu_mhz: $cpu_mhz,
+    cpu_temp_c: $cpu_temp_c,
+    memory: $memory,
+    zram_used_bytes: $zram_used_bytes,
+    cpu_cores: $cpu_cores,
+    gpu: $gpu,
+    sensors: $sensors,
+    mounts: $mounts,
+    interfaces: $interfaces,
+    top_cpu: $top_cpu,
+    top_mem: $top_mem,
+    session: $session
+  }'

@@ -1,6 +1,27 @@
 #!/usr/bin/env bash
+# Single wttr.in request for all Quickshell weather consumers.
 set -euo pipefail
-raw="$(curl -sf --max-time 4 'wttr.in/?format=%t' 2>/dev/null || true)"
-raw="${raw//'+'/}"
+
+raw="$(curl -sf --max-time 5 'wttr.in/?format=%t|%C|%S|%s' 2>/dev/null || true)"
 raw="${raw//$'\n'/}"
-[[ -n "${raw}" && "${raw}" != *Unknown* ]] && printf '%s\n' "${raw}"
+[[ -n "${raw}" && "${raw}" != *Unknown* ]] || exit 0
+
+IFS='|' read -r temp condition sunrise sunset <<< "${raw}"
+temp="${temp//'+'/}"
+temp="${temp#"${temp%%[![:space:]]*}"}"
+temp="${temp%"${temp##*[![:space:]]}"}"
+condition="${condition#"${condition%%[![:space:]]*}"}"
+condition="${condition%"${condition##*[![:space:]]}"}"
+sunrise="${sunrise#"${sunrise%%[![:space:]]*}"}"
+sunrise="${sunrise%"${sunrise##*[![:space:]]}"}"
+sunset="${sunset#"${sunset%%[![:space:]]*}"}"
+sunset="${sunset%"${sunset##*[![:space:]]}"}"
+
+[[ -n "${temp}" ]] || exit 0
+
+jq -cn \
+  --arg temp "${temp}" \
+  --arg condition "${condition}" \
+  --arg sunrise "${sunrise}" \
+  --arg sunset "${sunset}" \
+  '{temp:$temp,condition:$condition,sunrise:$sunrise,sunset:$sunset}'
