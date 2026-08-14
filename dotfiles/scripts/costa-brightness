@@ -1,0 +1,359 @@
+#!/usr/bin/env bash
+# costa-brightness: Debounced & safe brightness control for laptop backlights (brightnessctl) and desktop monitors (ddcutil).
+
+set -Eeuo pipefail
+
+BRIGHTNESSCTL_BIN="/usr/bin/brightnessctl"
+CACHE_DIR="${XDG_RUNTIME_DIR:-/tmp}/costa-brightness"
+mkdir -p "$CACHE_DIR"
+
+BUS_CACHE="$CACHE_DIR/buses"
+TARGET_FILE="$CACHE_DIR/target"
+CURRENT_FILE="$CACHE_DIR/current"
+LOCK_FILE="$CACHE_DIR/lock"
+
+has_backlight() {
+    local bl_dir="/sys/class/backlight"
+    if [[ -d "$bl_dir" ]] && [[ -n "$(ls -A "$bl_dir" 2>/dev/null)" ]]; then
+        return 0
+    fi
+    return 1
+}
+
+get_buses() {
+    if [[ -s "$BUS_CACHE" ]]; then
+        cat "$BUS_CACHE"
+        return
+    fi
+
+    # Detect buses and cache them
+    local buses
+    buses=$(ddcutil detect --brief 2>/dev/null | awk '/I2C bus:/ {print $NF}' | sed 's/.*i2c-//' | xargs)
+    if [[ -n "$buses" ]]; then
+        echo "$buses" > "$BUS_CACHE"
+        echo "$buses"
+    fi
+}
+
+get_brightness_ddc() {
+    if [[ -s "$CURRENT_FILE" ]]; then
+        cat "$CURRENT_FILE"
+        return
+    fi
+
+    local buses
+    buses=$(get_buses)
+    local first_bus
+    first_bus=$(echo "$buses" | awk '{print $1}')
+
+    local val=""
+    if [[ -n "$first_bus" ]]; then
+        val=$(ddcutil getvcp 10 --bus "$first_bus" --brief 2>/dev/null | awk '{print $4}' || true)
+    fi
+
+    if [[ -z "$val" ]]; then
+        val="50"
+    fi
+    echo "$val" > "$CURRENT_FILE"
+    echo "$val"
+}
+
+set_brightness_ddc() {
+    local raw_arg="$1"
+    local target_bus="${2:-}"
+
+    # Remove all % characters
+    raw_arg="${raw_arg//%/}"
+
+    local cur
+    if [[ -n "$target_bus" ]]; then
+        cur=$(get_brightness_for_bus "$target_bus")
+    else
+        cur=$(get_brightness_ddc)
+    fi
+
+    local target_val="$cur"
+
+    if [[ "$raw_arg" =~ ^\+ ]]; then
+        target_val=$(( cur + ${raw_arg#\+} ))
+    elif [[ "$raw_arg" =~ \+$ ]]; then
+        target_val=$(( cur + ${raw_arg%+} ))
+    elif [[ "$raw_arg" =~ ^\- ]]; then
+        target_val=$(( cur - ${raw_arg#\-} ))
+    elif [[ "$raw_arg" =~ \-$ ]]; then
+        target_val=$(( cur - ${raw_arg%-} ))
+    elif [[ "$raw_arg" =~ ^[0-9]+$ ]]; then
+        target_val="$raw_arg"
+    fi
+
+    # Clamp target_val between 1 and 100
+    if (( target_val < 1 )); then target_val=1; fi
+    if (( target_val > 100 )); then target_val=100; fi
+
+    if [[ -n "$target_bus" ]]; then
+        ddcutil setvcp 10 "$target_val" --bus "$target_bus" --noverify 2>/dev/null || true
+        echo "$target_val" > "$CACHE_DIR/current-${target_bus}"
+        return 0
+    fi
+
+    # Update target file
+    echo "$target_val" > "$TARGET_FILE"
+
+    # Try to acquire lock non-blockingly using flock (fd 200)
+    exec 200>"$LOCK_FILE"
+    if ! flock -n 200; then
+        # Another worker is currently active and will read the updated TARGET_FILE
+        return 0
+    fi
+
+    # Worker loop under lock
+    local last_applied=""
+    while true; do
+        if [[ ! -s "$TARGET_FILE" ]]; then
+            break
+        fi
+        local desired
+        desired=$(cat "$TARGET_FILE")
+
+        if [[ "$desired" == "$last_applied" ]]; then
+            break
+        fi
+
+        local buses
+        buses=$(get_buses)
+        if [[ -n "$buses" ]]; then
+            for b in $buses; do
+                ddcutil setvcp 10 "$desired" --bus "$b" --noverify 2>/dev/null || true
+                echo "$desired" > "$CACHE_DIR/current-${b}"
+            done
+        fi
+
+        last_applied="$desired"
+        echo "$last_applied" > "$CURRENT_FILE"
+    done
+}
+
+get_brightness_for_bus() {
+    local bus="$1"
+    local cache_file="$CACHE_DIR/current-${bus}"
+
+    if [[ -s "$cache_file" ]]; then
+        cat "$cache_file"
+        return
+    fi
+
+    local val
+    val=$(ddcutil getvcp 10 --bus "$bus" --brief 2>/dev/null | awk '{print $4}' || true)
+    if [[ -z "$val" ]]; then
+        val="50"
+    fi
+    echo "$val" > "$cache_file"
+    echo "$val"
+}
+
+connector_for_bus() {
+    local bus="$1"
+    ddcutil detect 2>/dev/null | awk -v target="$bus" '
+        $1 == "Display" { display = $2 }
+        $1 == "I2C" && $3 ~ /i2c-/ {
+            current_bus = $3
+            sub(/.*i2c-/, "", current_bus)
+        }
+        $1 == "DRM_connector:" {
+            connector = $2
+            sub(/^card[0-9]+-/, "", connector)
+            if (current_bus == target) {
+                print connector
+                exit
+            }
+        }
+    '
+}
+
+monitor_label_for_bus() {
+    local bus="$1"
+    ddcutil detect 2>/dev/null | awk -v target="$bus" '
+        $1 == "Display" { display = $2 }
+        $1 == "I2C" && $3 ~ /i2c-/ {
+            current_bus = $3
+            sub(/.*i2c-/, "", current_bus)
+        }
+        /Model:/ && current_bus == target {
+            label = $0
+            sub(/^.*Model:[[:space:]]*/, "", label)
+            print label
+            exit
+        }
+    '
+}
+
+list_monitors_json() {
+    if has_backlight; then
+        local device percent
+        for device in /sys/class/backlight/*; do
+            [[ -d "$device" ]] || continue
+            local name max cur
+            name="$(basename "$device")"
+            max="$(cat "$device/max_brightness" 2>/dev/null || echo 100)"
+            cur="$(cat "$device/brightness" 2>/dev/null || echo 0)"
+            if (( max > 0 )); then
+                percent=$(( cur * 100 / max ))
+            else
+                percent=0
+            fi
+            printf '{"connector":"%s","label":"%s","brightness":%s,"bus":""}\n' \
+                "$name" "$name" "$percent"
+        done | jq -s '.'
+        return 0
+    fi
+
+    local buses
+    buses=$(get_buses)
+    local entries=()
+    for bus in $buses; do
+        local connector label brightness
+        connector="$(connector_for_bus "$bus")"
+        label="$(monitor_label_for_bus "$bus")"
+        brightness="$(get_brightness_for_bus "$bus")"
+        [[ -n "$connector" ]] || connector="display-${bus}"
+        [[ -n "$label" ]] || label="$connector"
+        entries+=("$(jq -nc \
+            --arg connector "$connector" \
+            --arg label "$label" \
+            --arg bus "$bus" \
+            --argjson brightness "$brightness" \
+            '{connector:$connector,label:$label,brightness:$brightness,bus:$bus}')")
+    done
+
+    if ((${#entries[@]} == 0)); then
+        printf '[]\n'
+        return 0
+    fi
+
+    local IFS=$'\n'
+    printf '%s\n' "${entries[@]}" | jq -s '.'
+}
+
+set_monitor_brightness() {
+    local connector="$1"
+    local value="$2"
+
+    if has_backlight; then
+        if [[ -x "$BRIGHTNESSCTL_BIN" ]]; then
+            "$BRIGHTNESSCTL_BIN" -d "$connector" set "${value}"
+        fi
+        return 0
+    fi
+
+    local buses
+    buses=$(get_buses)
+    for bus in $buses; do
+        if [[ "$(connector_for_bus "$bus")" == "$connector" ]]; then
+            set_brightness_ddc "$value" "$bus"
+            return 0
+        fi
+    done
+
+    return 1
+}
+
+# Delegate to laptop brightnessctl if sysfs backlight is present
+if has_backlight && [[ -x "$BRIGHTNESSCTL_BIN" ]]; then
+    exec "$BRIGHTNESSCTL_BIN" "$@"
+fi
+
+# Parse CLI arguments for desktop mode
+machine_readable=false
+command=""
+set_value=""
+monitor_target=""
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -m|--machine-readable)
+            machine_readable=true
+            shift
+            ;;
+        set|s)
+            command="set"
+            set_value="${2:-}"
+            if [[ -n "$set_value" ]]; then shift; fi
+            shift
+            ;;
+        get|g)
+            command="get"
+            shift
+            ;;
+        info|i|-l|--list)
+            command="info"
+            shift
+            ;;
+        monitors-json)
+            command="monitors-json"
+            shift
+            ;;
+        set-monitor)
+            command="set-monitor"
+            shift
+            set_value="${1:-}"
+            monitor_target="${2:-}"
+            if [[ -n "$set_value" ]]; then shift; fi
+            if [[ -n "$monitor_target" ]]; then shift; fi
+            ;;
+        -e*|--exponent*|-c*|--class*|-d*|--device*|-r*|--raw*|-p*|--percentage*|-q*|--quiet*|-V*|--version*|-h*|--help*)
+            if [[ "$1" =~ = ]]; then
+                shift
+            else
+                shift
+                if [[ $# -gt 0 ]] && [[ ! "$1" =~ ^- ]] && [[ "$1" != "set" ]] && [[ "$1" != "get" ]] && [[ "$1" != "info" ]]; then
+                    shift
+                fi
+            fi
+            ;;
+        *)
+            if [[ -z "$command" ]]; then
+                if [[ "$1" =~ ^[0-9] ]] || [[ "$1" =~ ^[\+\-] ]]; then
+                    command="set"
+                    set_value="$1"
+                fi
+            fi
+            shift
+            ;;
+    esac
+done
+
+if [[ "$machine_readable" == true ]]; then
+    cur=$(get_brightness_ddc)
+    echo "ddcutil,backlight,${cur},${cur}%,100"
+    exit 0
+fi
+
+case "${command:-get}" in
+    get)
+        get_brightness_ddc
+        ;;
+    set)
+        if [[ -n "$monitor_target" ]]; then
+            set_monitor_brightness "$monitor_target" "${set_value:-50}"
+        elif has_backlight && [[ -x "$BRIGHTNESSCTL_BIN" ]]; then
+            "$BRIGHTNESSCTL_BIN" set "${set_value:-50}"
+        else
+            set_brightness_ddc "${set_value:-50}"
+        fi
+        ;;
+    monitors-json)
+        list_monitors_json
+        ;;
+    set-monitor)
+        set_monitor_brightness "${set_value:-}" "${monitor_target:-}"
+        ;;
+    info)
+        cur=$(get_brightness_ddc)
+        echo "Device 'ddcutil' of class 'backlight':"
+        echo "	Current brightness: ${cur} (${cur}%)"
+        echo "	Max brightness: 100"
+        ;;
+    *)
+        get_brightness_ddc
+        ;;
+esac

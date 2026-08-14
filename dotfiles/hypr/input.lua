@@ -5,9 +5,8 @@ hl.config({
         kb_variant = "",
         kb_model = "",
         kb_options = "",
-        -- Click-to-focus makes popup focus loss represent an intentional
-        -- outside click instead of ordinary pointer movement.
-        follow_mouse = 0,
+        -- 1 = focus follows the window under the cursor (hover focus).
+        follow_mouse = 1,
         sensitivity = 0,
         touchpad = {
             natural_scroll = false,

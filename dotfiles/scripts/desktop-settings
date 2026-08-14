@@ -3,10 +3,14 @@
 
 set -Eeuo pipefail
 
+readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly CONFIG_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}"
 readonly SETTINGS_FILE="${CONFIG_DIR}/costa/desktop.env"
 readonly HYPR_INPUT_LUA="${CONFIG_DIR}/hypr/input.lua"
 readonly QUICKSHELL_USER="${CONFIG_DIR}/quickshell/costa/user.json"
+
+# shellcheck source=lib/atomic.sh
+source "${SCRIPT_DIR}/lib/atomic.sh"
 
 die() {
     printf 'Error: %s\n' "$1" >&2
@@ -20,19 +24,6 @@ Usage: desktop-settings [--keyboard LAYOUT] [--clock 12h|24h] [--show]
 Configure Hyprland keyboard layout and Quickshell clock formatting.
 Without flags, prompts interactively.
 EOF
-}
-
-atomic_write() {
-    local destination=$1
-    local contents=$2
-    local destination_dir temp_file
-
-    destination_dir="$(dirname "${destination}")"
-    mkdir -p "${destination_dir}"
-    temp_file="$(mktemp "${destination_dir}/.$(basename "${destination}").XXXXXX")"
-    printf '%s\n' "${contents}" > "${temp_file}"
-    chmod 0644 "${temp_file}"
-    mv -f "${temp_file}" "${destination}"
 }
 
 write_settings() {
@@ -54,8 +45,8 @@ hl.config({
         kb_variant = "",
         kb_model = "",
         kb_options = "",
-        -- Click-to-focus keeps transient popup dismissal deterministic.
-        follow_mouse = 0,
+        -- 1 = focus follows the window under the cursor (hover focus).
+        follow_mouse = 1,
         sensitivity = 0,
         touchpad = {
             natural_scroll = false,

@@ -12,11 +12,17 @@ Item {
     property color eventTint: Colors.accent
     property int eventPriority: 0
     property string eventAction: ""
-    property bool clockHovered: clockMouse.containsMouse
+    property bool clockHovered: clockMouse.containsMouse || calendarPopup.visible
     readonly property string clockTimeFormat: {
         if (Profile.clockFormat === "12h")
             return root.clockHovered ? "h:mm:ss AP" : "h:mm AP";
         return root.clockHovered ? "HH:mm:ss" : "HH:mm";
+    }
+
+    CalendarPopup {
+        id: calendarPopup
+
+        anchorItem: root
     }
 
     implicitWidth: showingEvent ? Math.min(430, eventRow.implicitWidth + 24) : clockRow.implicitWidth
@@ -210,16 +216,26 @@ Item {
 
         anchors.fill: parent
         acceptedButtons: Qt.LeftButton
-        cursorShape: root.showingEvent && root.eventAction !== "" ? Qt.PointingHandCursor : Qt.ArrowCursor
+        cursorShape: Qt.PointingHandCursor
         hoverEnabled: true
         onClicked: {
-            if (root.showingEvent && root.eventAction !== "")
+            if (root.showingEvent && root.eventAction !== "") {
                 StageBus.activate(root.eventAction);
+                return;
+            }
+            calendarPopup.toggle();
         }
         onWheel: event => {
             if (root.showingEvent && root.eventAction !== "")
                 StageBus.wheel(root.eventAction, event.angleDelta.y);
         }
+    }
+
+    BarTooltip {
+        hoverTarget: clockMouse
+        label: root.showingEvent && root.eventAction !== ""
+            ? "Click to activate"
+            : "Open calendar"
     }
 
     Connections {

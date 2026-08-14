@@ -151,6 +151,11 @@ Item {
                             Hyprland.dispatch(event.angleDelta.y > 0 ? "hl.dsp.focus({ workspace = \"e-1\" })" : "hl.dsp.focus({ workspace = \"e+1\" })");
                         }
                     }
+
+                    BarTooltip {
+                        hoverTarget: workspaceMouse
+                        label: "Workspace " + workspace.modelData + " · Scroll to switch"
+                    }
                 }
             }
         }

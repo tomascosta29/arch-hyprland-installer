@@ -1,6 +1,4 @@
 import Quickshell
-import Quickshell.Bluetooth
-import Quickshell.Networking
 import Quickshell.Services.SystemTray
 import Quickshell.Wayland
 import QtQuick
@@ -13,17 +11,6 @@ Item {
     readonly property bool primary: Profile.isPrimary(modelData.name)
     readonly property string costa: Quickshell.env("HOME") + "/.local/bin/costa-utils"
     readonly property bool caffeine: persistentState.caffeine
-    readonly property var bluetoothAdapter: Bluetooth.defaultAdapter
-    readonly property bool bluetoothConnected: Bluetooth.devices.values.length > 0
-    readonly property bool networkConnected: {
-        const devices = Networking.devices.values;
-        for (let index = 0; index < devices.length; index++) {
-            if (devices[index].connected)
-                return true;
-        }
-        return false;
-    }
-    readonly property var audio: StageBus.sink && StageBus.sink.audio ? StageBus.sink.audio : null
 
     width: modelData.width - Colors.barSideMargin * 2
     height: Colors.barHeight
@@ -69,6 +56,7 @@ Item {
                 iconSize: 25
                 iconVerticalOffset: 3
                 iconColor: Colors.accent
+                tooltip: "Open application launcher"
                 onTriggered: Quickshell.execDetached([root.costa, "--app-menu"])
             }
 
@@ -109,23 +97,30 @@ Item {
     Component {
         id: sessionComponent
 
-        Rectangle {
-            implicitWidth: sessionRow.implicitWidth + 14
-            implicitHeight: 36
-            radius: height / 2
-            color: Qt.rgba(Colors.softBlue.r, Colors.softBlue.g, Colors.softBlue.b, 0.15)
+        Item {
+            implicitWidth: sessionBody.implicitWidth
+            implicitHeight: sessionBody.implicitHeight
+
+            Rectangle {
+                id: sessionBody
+
+                anchors.fill: parent
+                implicitWidth: sessionRow.implicitWidth + 14
+                implicitHeight: 36
+                radius: height / 2
+                color: Qt.rgba(Colors.softBlue.r, Colors.softBlue.g, Colors.softBlue.b, 0.15)
 
             Row {
                 id: sessionRow
 
                 anchors.centerIn: parent
-                spacing: 1
+                spacing: 2
 
                 Row {
                     id: trayGroup
 
                     visible: SystemTray.items.values.length > 0
-                    spacing: 1
+                    spacing: 2
 
                     Repeater {
                         model: SystemTray.items
@@ -134,12 +129,12 @@ Item {
                             id: trayItem
 
                             required property var modelData
-                            width: 26
+                            width: 36
                             height: 36
 
                             Rectangle {
                                 anchors.fill: parent
-                                radius: 8
+                                radius: width / 2
                                 color: trayMouse.containsMouse ? Qt.rgba(Colors.foreground.r, Colors.foreground.g, Colors.foreground.b, 0.09) : "transparent"
 
                                 Behavior on color {
@@ -193,36 +188,14 @@ Item {
                     color: Qt.rgba(Colors.foreground.r, Colors.foreground.g, Colors.foreground.b, 0.14)
                 }
 
-                BarAction {
-                    icon: root.caffeine ? "󰅶" : "󰾪"
-                    iconSize: 18
-                    iconColor: root.caffeine ? Colors.yellow : Colors.foregroundDim
-                    active: root.caffeine
-                    onTriggered: {
-                        root.persistentState.caffeine = !root.caffeine;
-                        StageBus.push(root.caffeine ? "󰅶" : "󰾪", "Keep awake", root.caffeine ? "Enabled" : "Disabled", -1, root.caffeine ? Colors.yellow : Colors.foregroundDim, 1800, 20, "");
+                SessionStatus {
+                    onOpenFocusRequested: {
+                        settingsPopup.focusExpanded = true;
+                        if (settingsPopup.visible)
+                            settingsPopup.refreshState();
+                        else
+                            settingsPopup.open();
                     }
-                }
-
-                BarAction {
-                    icon: "󰅌"
-                    iconSize: 18
-                    iconColor: Colors.foregroundDim
-                    onTriggered: Quickshell.execDetached([root.costa, "--clipper"])
-                }
-
-                BarAction {
-                    icon: "󰄀"
-                    iconSize: 18
-                    iconColor: Colors.foregroundDim
-                    onTriggered: Quickshell.execDetached([root.costa, "--blinker"])
-                }
-
-                BarAction {
-                    icon: "󰒓"
-                    iconSize: 18
-                    iconColor: Colors.foregroundDim
-                    onTriggered: Quickshell.execDetached([root.costa, "--control-center"])
                 }
 
                 Rectangle {
@@ -233,34 +206,41 @@ Item {
                 }
 
                 BarAction {
-                    icon: !root.bluetoothAdapter || !root.bluetoothAdapter.enabled ? "󰂲" : root.bluetoothConnected ? "󰂱" : "󰂯"
-                    iconSize: 18
-                    iconColor: root.bluetoothConnected ? Colors.cyan : root.bluetoothAdapter && root.bluetoothAdapter.enabled ? Colors.foreground : Colors.foregroundDim
-                    onTriggered: Quickshell.execDetached([root.costa, "--bluetooth-menu"])
-                }
+                    id: controlCenterAction
 
-                BarAction {
-                    icon: !root.audio || root.audio.muted ? "󰝟" : root.audio.volume >= 0.66 ? "󰕾" : root.audio.volume >= 0.33 ? "󰖀" : "󰕿"
+                    icon: "󰒓"
                     iconSize: 18
-                    iconColor: root.audio && root.audio.muted ? Colors.red : Colors.foreground
-                    onTriggered: Quickshell.execDetached([root.costa, "--volume-menu"])
-                    onMiddleTriggered: StageBus.toggleMute()
-                    onContextTriggered: Quickshell.execDetached([root.costa, "--volume-menu"])
-                    onWheeled: event => StageBus.adjustVolume(event.angleDelta.y > 0 ? 0.05 : -0.05)
+                    iconColor: settingsPopup.visible
+                        ? Colors.accent
+                        : root.caffeine ? Colors.yellow : Colors.foreground
+                    active: settingsPopup.visible || root.caffeine
+                    activeColor: settingsPopup.visible ? Colors.accent : Colors.yellow
+                    bordered: true
+                    tooltip: "Quick Settings · Right-click pavucontrol"
+                    onTriggered: settingsPopup.toggle()
+                    onContextTriggered: Quickshell.execDetached(["pavucontrol"])
                 }
+            }
+            }
 
-                BarAction {
-                    icon: root.networkConnected ? "󰖩" : "󰖪"
-                    iconSize: 18
-                    iconColor: root.networkConnected ? Colors.foreground : Colors.foregroundDim
-                    onTriggered: Quickshell.execDetached([root.costa, "--network-menu"])
-                }
+            PowerPopup {
+                id: powerPopup
 
-                BarAction {
-                    icon: "󰐥"
-                    iconSize: 18
-                    danger: true
-                    onTriggered: Quickshell.execDetached([root.costa, "--power-menu"])
+                anchorItem: controlCenterAction
+            }
+
+            SettingsPopup {
+                id: settingsPopup
+
+                anchorItem: controlCenterAction
+                persistentState: root.persistentState
+            }
+
+            Connections {
+                target: PowerBus
+
+                function onToggleRequested() {
+                    powerPopup.toggle();
                 }
             }
         }
@@ -269,6 +249,8 @@ Item {
     Component {
         id: adaptiveTelemetryComponent
 
-        AdaptiveTelemetry {}
+        AdaptiveTelemetry {
+            screenName: root.modelData.name
+        }
     }
 }

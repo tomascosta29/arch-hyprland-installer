@@ -13,6 +13,9 @@ local main_mod = "SUPER"
 
 hl.env("XCURSOR_SIZE", "24")
 hl.env("HYPRCURSOR_SIZE", "24")
+hl.env("XCURSOR_THEME", "Adwaita")
+hl.env("QT_QPA_PLATFORMTHEME", "qt6ct")
+hl.env("QT_STYLE_OVERRIDE", "Fusion")
 
 hl.config({
     general = {
@@ -100,7 +103,6 @@ hl.on("hyprland.shutdown", function()
 end)
 
 hl.bind(main_mod .. " + Return", hl.dsp.exec_cmd(terminal))
-hl.bind(main_mod .. " + Q", hl.dsp.exec_cmd(terminal))
 hl.bind(main_mod .. " + C", hl.dsp.window.close())
 hl.bind(
     main_mod .. " + SHIFT + M",
@@ -111,32 +113,27 @@ hl.bind(
 hl.bind(main_mod .. " + E", hl.dsp.exec_cmd(file_manager))
 hl.bind(main_mod .. " + B", hl.dsp.exec_cmd(browser))
 hl.bind(main_mod .. " + V", hl.dsp.exec_cmd(costa_utils .. " --clipper"))
-hl.bind(main_mod .. " + P", hl.dsp.exec_cmd(costa_utils .. " --power-menu"))
+hl.bind(main_mod .. " + P", hl.dsp.exec_cmd("qs -c costa ipc call power toggle"))
 hl.bind(main_mod .. " + F", hl.dsp.window.fullscreen())
 hl.bind(main_mod .. " + space", function()
     local win = hl.get_active_window()
-    if win then
-        if win.floating then
-            hl.dispatch(hl.dsp.window.float({ action = "toggle" }))
-        else
-            hl.dispatch(hl.dsp.window.float({ action = "toggle" }))
-            hl.dispatch(hl.dsp.window.resize({ x = 800, y = 600, relative = false }))
-            hl.dispatch(hl.dsp.window.center())
-        end
+    if not win then
+        return
+    end
+    local was_floating = win.floating
+    hl.dispatch(hl.dsp.window.float({ action = "toggle" }))
+    if not was_floating then
+        hl.dispatch(hl.dsp.window.resize({ x = 800, y = 600, relative = false }))
+        hl.dispatch(hl.dsp.window.center())
     end
 end)
 hl.bind(main_mod .. " + R", hl.dsp.exec_cmd(costa_utils .. " --app-menu"))
-hl.bind(
-    main_mod .. " + SUPER_L",
-    hl.dsp.exec_cmd(costa_utils .. " --app-menu"),
-    { release = true }
-)
-hl.bind(main_mod .. " + ALT + T", hl.dsp.exec_cmd(scripts .. "/theme-select"))
+hl.bind(main_mod .. " + ALT + T", hl.dsp.exec_cmd(costa_utils .. " --theme-menu"))
 hl.bind(main_mod .. " + ALT + M", hl.dsp.exec_cmd(costa_utils .. " --monitor-menu"))
 hl.bind(main_mod .. " + ALT + K", hl.dsp.exec_cmd(scripts .. "/desktop-settings"))
 hl.bind(main_mod .. " + slash", hl.dsp.exec_cmd(costa_utils .. " --keybindings"))
-hl.bind(main_mod .. " + Print", hl.dsp.exec_cmd(costa_utils .. " --blinker-area"))
-hl.bind("Print", hl.dsp.exec_cmd(costa_utils .. " --blinker-window"))
+hl.bind(main_mod .. " + Print", hl.dsp.exec_cmd(scripts .. "/screenshot region"))
+hl.bind("Print", hl.dsp.exec_cmd(scripts .. "/screenshot window"))
 hl.bind(main_mod .. " + L", hl.dsp.exec_cmd("loginctl lock-session"))
 
 for key, direction in pairs({
@@ -205,12 +202,18 @@ hl.bind(
 )
 hl.bind(
     "XF86MonBrightnessUp",
-    hl.dsp.exec_cmd("brightnessctl --exponent=4 --min-value=2 set 5%+"),
+    hl.dsp.exec_cmd(
+        scripts
+            .. "/costa-brightness 5%+; qs -c costa ipc call stage brightness >/dev/null 2>&1 || true"
+    ),
     { locked = true, repeating = true }
 )
 hl.bind(
     "XF86MonBrightnessDown",
-    hl.dsp.exec_cmd("brightnessctl --exponent=4 --min-value=2 set 5%-"),
+    hl.dsp.exec_cmd(
+        scripts
+            .. "/costa-brightness 5%-; qs -c costa ipc call stage brightness >/dev/null 2>&1 || true"
+    ),
     { locked = true, repeating = true }
 )
 hl.bind("XF86AudioPlay", hl.dsp.exec_cmd("playerctl play-pause"), { locked = true })

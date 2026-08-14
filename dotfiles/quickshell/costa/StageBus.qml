@@ -12,7 +12,22 @@ Singleton {
     signal eventRequested(string icon, string title, string detail, real progress, color tint, int duration, int priority, string action)
 
     readonly property var sink: Pipewire.defaultAudioSink
+    readonly property var source: Pipewire.defaultAudioSource
+    readonly property var sinkAudio: root.sink && root.sink.audio ? root.sink.audio : null
+    readonly property var sourceAudio: root.source && root.source.audio ? root.source.audio : null
+    readonly property bool volumeMuted: !!(root.sinkAudio && root.sinkAudio.muted)
+    readonly property int volumePercent: root.sinkAudio ? Math.round(root.sinkAudio.volume * 100) : 0
+    readonly property string volumeIcon: root.volumeMuted
+        ? "󰝟"
+        : root.volumePercent >= 66 ? "󰕾" : root.volumePercent >= 33 ? "󰖀" : "󰕿"
+    readonly property bool micMuted: !!(root.sourceAudio && root.sourceAudio.muted)
+    readonly property bool micAvailable: !!root.sourceAudio
     property int mediaRevision: 0
+    property string preferredPlayerDbusName: ""
+    property var players: {
+        root.mediaRevision;
+        return root.listPlayers(Mpris.players.values);
+    }
     property var player: {
         root.mediaRevision;
         return root.selectPlayer(Mpris.players.values);
@@ -20,41 +35,123 @@ Singleton {
     property string lastTrack: ""
     property bool lastPlaying: false
     property bool observersReady: false
+    property real pendingBrightness: -1
 
     function push(icon, title, detail, progress, tint, duration, priority, action) {
         eventRequested(icon || "", title || "", detail || "", progress === undefined ? -1 : progress, tint || Colors.accent, duration || 2200, priority || 0, action || "");
     }
 
+    function isIgnoredPlayer(candidate) {
+        if (!candidate)
+            return true;
+        const identity = (candidate.identity || "").toLowerCase();
+        return identity.includes("playerctld");
+    }
+
+    function listPlayers(players) {
+        const items = [];
+        for (let index = 0; index < players.length; index++) {
+            const candidate = players[index];
+            if (root.isIgnoredPlayer(candidate))
+                continue;
+            if (!candidate.canControl && !candidate.trackTitle)
+                continue;
+            items.push(candidate);
+        }
+        items.sort((left, right) => {
+            const leftName = (left.identity || left.dbusName || "").toLowerCase();
+            const rightName = (right.identity || right.dbusName || "").toLowerCase();
+            return leftName.localeCompare(rightName);
+        });
+        return items;
+    }
+
     function selectPlayer(players) {
-        for (let index = 0; index < players.length; index++) {
-            const candidate = players[index];
-            const identity = (candidate.identity || "").toLowerCase();
-            if (!identity.includes("playerctld") && candidate.canControl && candidate.isPlaying)
-                return candidate;
+        const available = root.listPlayers(players);
+        if (available.length === 0)
+            return null;
+
+        if (root.preferredPlayerDbusName) {
+            for (let index = 0; index < available.length; index++) {
+                if (available[index].dbusName === root.preferredPlayerDbusName)
+                    return available[index];
+            }
         }
-        for (let index = 0; index < players.length; index++) {
-            const candidate = players[index];
-            const identity = (candidate.identity || "").toLowerCase();
-            if (!identity.includes("playerctld") && candidate.canControl && candidate.trackTitle)
-                return candidate;
+
+        for (let index = 0; index < available.length; index++) {
+            if (available[index].canControl && available[index].isPlaying)
+                return available[index];
         }
-        return null;
+        for (let index = 0; index < available.length; index++) {
+            if (available[index].canControl && available[index].trackTitle)
+                return available[index];
+        }
+        return available[0];
+    }
+
+    function setPreferredPlayer(player) {
+        if (!player || root.isIgnoredPlayer(player)) {
+            root.preferredPlayerDbusName = "";
+            root.mediaRevision++;
+            return;
+        }
+        root.preferredPlayerDbusName = player.dbusName || "";
+        root.mediaRevision++;
+        root.revealMedia(true);
+    }
+
+    function playerLabel(player) {
+        if (!player)
+            return "No player";
+        return player.identity || player.desktopEntry || player.dbusName || "Player";
     }
 
     function revealVolume() {
-        if (!root.sink || !root.sink.audio)
+        if (!root.sinkAudio)
             return;
 
-        const audio = root.sink.audio;
+        const audio = root.sinkAudio;
         const percent = Math.round(audio.volume * 100);
         root.push(audio.muted ? "󰝟" : percent >= 66 ? "󰕾" : percent >= 33 ? "󰖀" : "󰕿", audio.muted ? "Muted" : "Volume", audio.muted ? "Click to unmute" : percent + "%", audio.muted ? 0 : Math.min(1, audio.volume), audio.muted ? Colors.red : Colors.accent, 1800, 40, "volume-mute");
     }
 
+    function revealBrightness(percent) {
+        const value = Math.round(Math.max(0, Math.min(100, Number(percent) || 0)));
+        root.push(
+            value >= 70 ? "󰃠" : value >= 35 ? "󰃟" : "󰃞",
+            "Brightness",
+            value + "%",
+            value / 100,
+            Colors.yellow,
+            1800,
+            40,
+            "",
+        );
+    }
+
+    function revealTheme(name) {
+        root.push(
+            "󰏘",
+            "Theme applied",
+            name || "Desktop theme",
+            -1,
+            Colors.lavender,
+            2400,
+            30,
+            "",
+        );
+    }
+
+    function queueBrightness(percent) {
+        root.pendingBrightness = percent;
+        brightnessRevealTimer.restart();
+    }
+
     function adjustVolume(delta) {
-        if (!root.sink || !root.sink.audio)
+        if (!root.sinkAudio)
             return;
 
-        const audio = root.sink.audio;
+        const audio = root.sinkAudio;
         if (audio.muted)
             audio.muted = false;
         audio.volume = Math.max(0, Math.min(1.5, audio.volume + delta));
@@ -62,10 +159,26 @@ Singleton {
     }
 
     function toggleMute() {
-        if (!root.sink || !root.sink.audio)
+        if (!root.sinkAudio)
             return;
-        root.sink.audio.muted = !root.sink.audio.muted;
+        root.sinkAudio.muted = !root.sinkAudio.muted;
         volumeRevealTimer.restart();
+    }
+
+    function toggleMicMute() {
+        if (!root.sourceAudio)
+            return;
+        root.sourceAudio.muted = !root.sourceAudio.muted;
+        root.push(
+            root.sourceAudio.muted ? "󰍭" : "󰍬",
+            root.sourceAudio.muted ? "Microphone muted" : "Microphone live",
+            root.sourceAudio.muted ? "Click to unmute" : "Listening",
+            -1,
+            root.sourceAudio.muted ? Colors.red : Colors.softGreen,
+            1800,
+            35,
+            "",
+        );
     }
 
     function revealMedia(force) {
@@ -120,7 +233,7 @@ Singleton {
     }
 
     PwObjectTracker {
-        objects: root.sink ? [root.sink] : []
+        objects: root.sink && root.source ? [root.sink, root.source] : root.sink ? [root.sink] : root.source ? [root.source] : []
     }
 
     Connections {
@@ -189,5 +302,16 @@ Singleton {
 
         interval: 80
         onTriggered: root.revealMedia(false)
+    }
+
+    Timer {
+        id: brightnessRevealTimer
+
+        interval: 70
+        onTriggered: {
+            if (root.pendingBrightness >= 0)
+                root.revealBrightness(root.pendingBrightness);
+            root.pendingBrightness = -1;
+        }
     }
 }
