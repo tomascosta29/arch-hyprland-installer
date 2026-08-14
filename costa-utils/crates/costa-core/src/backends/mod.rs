@@ -8,7 +8,10 @@ pub mod network;
 pub mod nightlight;
 pub mod power;
 
-pub use apps::{load_runner_history, remember_runner_command, should_list_app_id};
+pub use apps::{
+    clear_runner_history, filter_app_indices, load_runner_history, recent_app_ids,
+    remember_app_launch, remember_runner_command, should_list_app_id, AppSearchItem,
+};
 pub use audio::AudioBackend;
 pub use blinker::{BlinkerBackend, CaptureMode};
 pub use bluetooth::BluetoothBackend;

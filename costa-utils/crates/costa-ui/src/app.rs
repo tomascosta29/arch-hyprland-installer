@@ -1,7 +1,6 @@
 use crate::windows::{
     AppMenuWindow, BlinkerManagerWindow, BlinkerWindow, BluetoothWindow, ClipperWindow,
-    ControlCenterWindow, KeybindingsWindow, MonitorWindow, NetworkWindow, PowerWindow,
-    VolumeWindow,
+    KeybindingsWindow, MonitorWindow, ThemeWindow,
 };
 use crate::ACTIVATE_TARGET_ACTION;
 use adw::prelude::*;
@@ -17,18 +16,14 @@ pub const APPLICATION_ID: &str = "org.fcosta.CostaUtils";
 
 #[derive(Default)]
 struct Windows {
-    power: Option<PowerWindow>,
-    volume: Option<VolumeWindow>,
-    network: Option<NetworkWindow>,
     bluetooth: Option<BluetoothWindow>,
     app_menu: Option<AppMenuWindow>,
-    runner: Option<AppMenuWindow>,
     clipper: Option<ClipperWindow>,
     blinker: Option<BlinkerWindow>,
     blinker_manager: Option<BlinkerManagerWindow>,
     monitor: Option<MonitorWindow>,
+    theme: Option<ThemeWindow>,
     keybindings: Option<KeybindingsWindow>,
-    control_center: Option<ControlCenterWindow>,
 }
 
 struct AppState {
@@ -128,41 +123,17 @@ fn activate_target(app: &adw::Application, state: &AppState, target: Target) {
             info!("resident service ready");
         }
         Target::Shutdown => app.quit(),
-        Target::PowerMenu => {
-            if windows.power.is_none() {
-                windows.power = Some(PowerWindow::new(app));
-            }
-            windows.power.as_ref().unwrap().present();
-        }
-        Target::VolumeMenu => {
-            if windows.volume.is_none() {
-                windows.volume = Some(VolumeWindow::new(app));
-            }
-            windows.volume.as_ref().unwrap().present();
-        }
-        Target::NetworkMenu => {
-            if windows.network.is_none() {
-                windows.network = Some(NetworkWindow::new(app));
-            }
-            windows.network.as_ref().unwrap().present();
-        }
         Target::BluetoothMenu => {
             if windows.bluetooth.is_none() {
                 windows.bluetooth = Some(BluetoothWindow::new(app));
             }
             windows.bluetooth.as_ref().unwrap().present();
         }
-        Target::AppMenu => {
+        Target::AppMenu | Target::Runner => {
             if windows.app_menu.is_none() {
-                windows.app_menu = Some(AppMenuWindow::new(app, false));
+                windows.app_menu = Some(AppMenuWindow::new(app));
             }
             windows.app_menu.as_ref().unwrap().present();
-        }
-        Target::Runner => {
-            if windows.runner.is_none() {
-                windows.runner = Some(AppMenuWindow::new(app, true));
-            }
-            windows.runner.as_ref().unwrap().present();
         }
         Target::Clipper => {
             if windows.clipper.is_none() {
@@ -200,17 +171,17 @@ fn activate_target(app: &adw::Application, state: &AppState, target: Target) {
             }
             windows.monitor.as_ref().unwrap().present();
         }
+        Target::ThemeMenu => {
+            if windows.theme.is_none() {
+                windows.theme = Some(ThemeWindow::new(app));
+            }
+            windows.theme.as_ref().unwrap().present();
+        }
         Target::Keybindings => {
             if windows.keybindings.is_none() {
                 windows.keybindings = Some(KeybindingsWindow::new(app));
             }
             windows.keybindings.as_ref().unwrap().present();
-        }
-        Target::ControlCenter => {
-            if windows.control_center.is_none() {
-                windows.control_center = Some(ControlCenterWindow::new(app));
-            }
-            windows.control_center.as_ref().unwrap().present();
         }
     }
 }
@@ -247,6 +218,11 @@ fn bundled_icon_search_paths() -> Vec<PathBuf> {
         let data = PathBuf::from(home).join(".local/share");
         paths.push(data.join("costa-utils/icons"));
         paths.push(data.join("icons"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(prefix) = exe.parent().and_then(|p| p.parent()) {
+            paths.push(prefix.join("share/costa-utils/icons"));
+        }
     }
     paths
 }

@@ -2,11 +2,12 @@
 
 use crate::command;
 use crate::Result;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone)]
 pub struct ClipEntry {
@@ -109,7 +110,12 @@ impl ClipBackend {
     pub fn delete_id(&self, id: &str) -> Result<()> {
         // cliphist delete expects the list line on stdin.
         let line = format!("{id}\t");
-        command::run_with_input(&["cliphist", "delete"], Some(&line), std::time::Duration::from_secs(5), true)?;
+        command::run_with_input(
+            &["cliphist", "delete"],
+            Some(&line),
+            std::time::Duration::from_secs(5),
+            true,
+        )?;
         Ok(())
     }
 
@@ -177,8 +183,43 @@ impl ClipBackend {
         }
         let mut lines: Vec<_> = pins.iter().cloned().collect();
         lines.sort();
-        fs::write(path, lines.join("\n") + if lines.is_empty() { "" } else { "\n" })?;
+        fs::write(
+            path,
+            lines.join("\n") + if lines.is_empty() { "" } else { "\n" },
+        )?;
         Ok(())
+    }
+
+    /// Return stable first-seen times for clipboard entries.
+    ///
+    /// cliphist does not expose timestamps. On the first run, existing entries are
+    /// recorded as unknown (`0`); entries discovered later receive the current
+    /// Unix timestamp.
+    pub fn reconcile_seen_times(&self, entries: &[ClipEntry]) -> HashMap<String, u64> {
+        let path = seen_times_path();
+        let initialized = path.exists();
+        let mut times: HashMap<String, u64> = fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        let live_ids: HashSet<_> = entries.iter().map(|entry| entry.id.as_str()).collect();
+        times.retain(|id, _| live_ids.contains(id.as_str()));
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .unwrap_or_default();
+        for entry in entries {
+            times
+                .entry(entry.id.clone())
+                .or_insert(if initialized { now } else { 0 });
+        }
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string(&times) {
+            let _ = fs::write(path, json);
+        }
+        times
     }
 }
 
@@ -187,6 +228,13 @@ fn pins_path() -> PathBuf {
         .or_else(dirs::data_local_dir)
         .unwrap_or_else(|| PathBuf::from("."))
         .join("costa-utils/clipper/pins")
+}
+
+fn seen_times_path() -> PathBuf {
+    dirs::state_dir()
+        .or_else(dirs::data_local_dir)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("costa-utils/clipper/seen-times.json")
 }
 
 fn detect_mime(data: &[u8]) -> &'static str {

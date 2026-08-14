@@ -4,6 +4,9 @@ use crate::Error;
 use std::path::Path;
 
 /// Overlay / action the running app should present.
+///
+/// Session chrome (power confirmation, audio/network toggles, control center)
+/// lives in Quickshell. Costa Utils owns heavy interactive pickers and tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Target {
     Daemon,
@@ -14,13 +17,10 @@ pub enum Target {
     BlinkerWindow,
     BlinkerManager,
     Clipper,
-    PowerMenu,
-    NetworkMenu,
     BluetoothMenu,
-    VolumeMenu,
     MonitorMenu,
+    ThemeMenu,
     Keybindings,
-    ControlCenter,
     Shutdown,
 }
 
@@ -36,13 +36,10 @@ impl Target {
             Self::BlinkerWindow => "--blinker-window",
             Self::BlinkerManager => "--blinker-manager",
             Self::Clipper => "--clipper",
-            Self::PowerMenu => "--power-menu",
-            Self::NetworkMenu => "--network-menu",
             Self::BluetoothMenu => "--bluetooth-menu",
-            Self::VolumeMenu => "--volume-menu",
             Self::MonitorMenu => "--monitor-menu",
+            Self::ThemeMenu => "--theme-menu",
             Self::Keybindings => "--keybindings",
-            Self::ControlCenter => "--control-center",
             Self::Shutdown => "--shutdown",
         }
     }
@@ -57,13 +54,10 @@ impl Target {
             Self::BlinkerWindow,
             Self::BlinkerManager,
             Self::Clipper,
-            Self::PowerMenu,
-            Self::NetworkMenu,
             Self::BluetoothMenu,
-            Self::VolumeMenu,
             Self::MonitorMenu,
+            Self::ThemeMenu,
             Self::Keybindings,
-            Self::ControlCenter,
             Self::Shutdown,
         ]
     }
@@ -85,26 +79,21 @@ impl Target {
             "--blinker-window" | "blinker-window" | "blinker_window" => Self::BlinkerWindow,
             "--blinker-manager" | "blinker-manager" | "blinker_manager" => Self::BlinkerManager,
             "--clipper" | "clipper" => Self::Clipper,
-            "--power-menu" | "power-menu" | "power_menu" | "power" => Self::PowerMenu,
-            "--network-menu" | "network-menu" | "network_menu" | "network" => Self::NetworkMenu,
             "--bluetooth-menu" | "bluetooth-menu" | "bluetooth_menu" | "bluetooth" => {
                 Self::BluetoothMenu
             }
-            "--volume-menu" | "volume-menu" | "volume_menu" | "volume" => Self::VolumeMenu,
             "--monitor-menu" | "monitor-menu" | "monitor_menu" | "monitor" | "monitors" => {
                 Self::MonitorMenu
             }
+            "--theme-menu" | "theme-menu" | "theme_menu" | "theme" | "themes" => Self::ThemeMenu,
             "--keybindings" | "keybindings" | "keys" => Self::Keybindings,
-            "--control-center" | "control-center" | "control_center" | "control" => {
-                Self::ControlCenter
-            }
             "--shutdown" | "shutdown" => Self::Shutdown,
             _ => return Err(Error::UnknownTarget(value.to_string())),
         };
         Ok(matched)
     }
 
-    /// Infer from argv0 basename (symlink aliases like `power-menu`).
+    /// Infer from argv0 basename (symlink aliases like `clipper`).
     pub fn from_argv0(argv0: &str) -> Option<Self> {
         let name = Path::new(argv0)
             .file_name()
@@ -114,7 +103,7 @@ impl Target {
     }
 }
 
-pub const USAGE: &str = "Usage: costa-utils [--daemon | --app-menu | --runner | --blinker | --blinker-area | --blinker-window | --blinker-manager | --clipper | --power-menu | --network-menu | --bluetooth-menu | --volume-menu | --monitor-menu | --keybindings | --control-center | --shutdown]";
+pub const USAGE: &str = "Usage: costa-utils [--daemon | --app-menu | --runner | --blinker | --blinker-area | --blinker-window | --blinker-manager | --clipper | --bluetooth-menu | --monitor-menu | --theme-menu | --keybindings | --shutdown]";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CliMode {
@@ -146,14 +135,18 @@ mod tests {
 
     #[test]
     fn parses_flags_and_aliases() {
-        assert_eq!(Target::parse("--power-menu").unwrap(), Target::PowerMenu);
+        assert_eq!(
+            Target::parse("--bluetooth-menu").unwrap(),
+            Target::BluetoothMenu
+        );
         assert_eq!(Target::parse("--daemon").unwrap(), Target::Daemon);
-        assert_eq!(Target::parse("power").unwrap(), Target::PowerMenu);
+        assert_eq!(Target::parse("bluetooth").unwrap(), Target::BluetoothMenu);
         assert_eq!(Target::parse("appmenu").unwrap(), Target::AppMenu);
         assert_eq!(
             Target::parse("--blinker-window").unwrap(),
             Target::BlinkerWindow
         );
+        assert!(Target::parse("--control-center").is_err());
         assert!(Target::parse("nope").is_err());
     }
 

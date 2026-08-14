@@ -574,16 +574,201 @@ headerbar windowcontrols {
 }
 
 /* —— App menu —— */
-.app-card {
-    padding: 12px 8px;
-    border-radius: 11px;
-    min-width: 110px;
-    transition: background 150ms ease;
+.app-menu-main {
+    opacity: 1;
+    transform: scale(1);
+    transition: opacity 150ms ease-out, transform 150ms ease-out;
 }
-.app-card:hover {
+.app-menu-main.entering {
+    opacity: 0;
+    transform: scale(0.985);
+}
+.app-results-stack {
+    opacity: 1;
+    transform: translateY(0);
+    transition: opacity 150ms ease-out, transform 150ms ease-out;
+}
+.app-results-stack.refreshing {
+    opacity: 0.72;
+    transform: translateY(3px);
+}
+.app-search-shell {
+    min-height: 50px;
+}
+.app-menu-search {
+    min-height: 50px;
+    padding-left: 8px;
+    padding-right: 8px;
+    border-radius: 13px;
+    background: alpha(@view_fg_color, 0.055);
+    border: 1px solid alpha(@view_fg_color, 0.09);
+    box-shadow:
+        inset 0 1px 2px alpha(black, 0.2),
+        0 2px 8px alpha(black, 0.08);
+    transition:
+        background 150ms ease,
+        border-color 150ms ease,
+        box-shadow 150ms ease;
+}
+.app-menu-search image {
+    opacity: 0.55;
+}
+.app-menu-search:focus-within {
+    background: alpha(@view_fg_color, 0.075);
+    border-color: alpha(@accent_bg_color, 0.58);
+    box-shadow:
+        inset 0 1px 2px alpha(black, 0.18),
+        0 0 0 2px alpha(@accent_bg_color, 0.13),
+        0 4px 14px alpha(black, 0.12);
+}
+.app-menu-search.command-mode {
+    border-color: alpha(@warning_bg_color, 0.52);
+    box-shadow:
+        inset 0 1px 2px alpha(black, 0.18),
+        0 0 0 2px alpha(@warning_bg_color, 0.1);
+}
+.app-mode-label {
+    min-height: 26px;
+    padding: 0 10px;
+    border-radius: 999px;
+    background: alpha(@accent_bg_color, 0.11);
+    color: @accent_color;
+    font-size: 0.66em;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+}
+.app-mode-label.command-mode {
+    background: alpha(@warning_bg_color, 0.12);
+    color: @warning_color;
+}
+.app-home {
+    padding: 1px 2px 8px 2px;
+}
+flowbox flowboxchild {
+    background: transparent;
+    border-radius: 12px;
+}
+flowbox flowboxchild:selected,
+flowbox flowboxchild:focus,
+flowbox flowboxchild:focus-visible {
+    background: transparent;
+    box-shadow: none;
+    outline: none;
+}
+.app-section-heading {
+    margin: 5px 4px 3px 4px;
+    font-size: 0.69em;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    opacity: 0.48;
+}
+.app-home > .app-section-heading {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid alpha(@view_fg_color, 0.05);
+}
+.app-card {
+    padding: 10px 7px;
+    border-radius: 12px;
+    min-width: 112px;
+    border: 1px solid transparent;
+    box-shadow: 0 0 0 alpha(black, 0);
+    transition:
+        background 150ms ease,
+        border-color 150ms ease,
+        box-shadow 150ms ease,
+        transform 150ms ease;
+}
+.app-card:hover,
+flowbox flowboxchild:selected .app-card {
+    background: alpha(@accent_bg_color, 0.15);
+    border-color: alpha(@accent_bg_color, 0.26);
+    box-shadow: 0 4px 12px alpha(black, 0.15);
+    transform: translateY(-1px);
+}
+.app-card:focus {
+    outline: 2px solid alpha(@accent_bg_color, 0.45);
+    outline-offset: -2px;
+}
+.app-card-icon {
+    -gtk-icon-shadow: 0 3px 8px alpha(black, 0.25);
+}
+.app-label {
+    font-size: 0.9em;
+    font-weight: 500;
+}
+
+.app-results-list {
+    background: alpha(@view_fg_color, 0.018);
+    border: 1px solid alpha(@view_fg_color, 0.06);
+    border-radius: 11px;
+    padding: 4px;
+}
+.app-results-list row.app-result-row {
+    border-radius: 9px;
+    border: 1px solid transparent;
+    transition:
+        background 150ms ease,
+        border-color 150ms ease,
+        box-shadow 150ms ease;
+}
+.app-results-list row.app-result-row:selected {
+    background: alpha(@accent_bg_color, 0.2);
+    border-color: alpha(@accent_bg_color, 0.24);
+    box-shadow: 0 3px 10px alpha(black, 0.11);
+}
+.app-results-list row.app-result-row:hover:not(:selected) {
     background: alpha(@accent_bg_color, 0.1);
 }
-.app-label { font-size: 0.85em; }
+.app-results-list row.app-result-row actionrow {
+    min-height: 56px;
+}
+.app-results-list row.app-result-row .title {
+    font-size: 1.02em;
+    font-weight: 600;
+}
+.app-results-list row.app-result-row .subtitle {
+    opacity: 0.5;
+}
+.app-result-icon {
+    margin-left: 3px;
+}
+.app-command-list {
+    background: alpha(@warning_bg_color, 0.025);
+    border: 1px solid alpha(@warning_bg_color, 0.1);
+    border-radius: 11px;
+    padding: 4px;
+}
+.app-command-list row.app-command-row {
+    border-radius: 9px;
+    border: 1px solid transparent;
+    transition: background 150ms ease, border-color 150ms ease;
+}
+.app-command-list row.app-command-row:selected,
+.app-command-list row.app-command-row:hover {
+    background: alpha(@warning_bg_color, 0.12);
+    border-color: alpha(@warning_bg_color, 0.2);
+}
+.app-command-icon {
+    color: @warning_color;
+    opacity: 0.8;
+}
+.app-command-title {
+    font-family: monospace;
+    font-weight: 600;
+}
+.app-command-meta {
+    font-size: 0.72em;
+    opacity: 0.43;
+}
+.app-menu-footer {
+    min-height: 26px;
+    padding: 5px 5px 0 5px;
+    border-top: 1px solid alpha(@view_fg_color, 0.045);
+    font-size: 0.78em;
+    opacity: 0.56;
+}
 
 .costa-search {
     min-height: 42px;
@@ -600,6 +785,20 @@ headerbar windowcontrols {
     padding: 12px 16px;
 }
 .live-result-value { font-size: 1.2em; font-weight: 700; }
+.live-result.command-output {
+    padding: 18px 18px;
+    background: alpha(@warning_bg_color, 0.055);
+    border-color: alpha(@warning_bg_color, 0.2);
+}
+.live-result.command-output .live-result-value {
+    font-family: monospace;
+    font-size: 0.96em;
+    font-weight: 500;
+}
+.live-result.command-output image {
+    color: @warning_color;
+    opacity: 0.82;
+}
 
 /* —— Power —— */
 .power-btn {
@@ -666,7 +865,6 @@ headerbar windowcontrols {
     border-radius: 14px;
     background: alpha(@view_fg_color, 0.04);
     border: 1px solid alpha(@view_fg_color, 0.08);
-    overflow: hidden;
     transition: border-color 160ms ease, background 160ms ease;
 }
 .screenshot-card:hover {
@@ -675,7 +873,6 @@ headerbar windowcontrols {
 }
 .screenshot-thumb-frame {
     background: alpha(@view_fg_color, 0.06);
-    overflow: hidden;
 }
 .screenshot-thumb { border-radius: 0; }
 .screenshot-card-footer { padding: 10px 10px 10px 12px; }
@@ -693,54 +890,140 @@ headerbar windowcontrols {
 
 /* —— Clipper —— */
 .clip-toolbar {
-    background: alpha(@view_fg_color, 0.03);
-    border-bottom: 1px solid alpha(@view_fg_color, 0.06);
+    background: transparent;
 }
-.clip-search { min-width: 220px; }
+.clip-toolbar .linked button {
+    min-height: 32px;
+    padding: 2px 12px;
+}
+.clip-search {
+    min-width: 0;
+    min-height: 44px;
+}
+.clip-result-count {
+    margin-left: 4px;
+    font-size: 0.75em;
+    opacity: 0.52;
+}
 .clip-sidebar {
     background: alpha(@view_fg_color, 0.02);
     border-right: 1px solid alpha(@view_fg_color, 0.06);
+    min-height: 0;
 }
-.clip-list { background: transparent; }
+.clip-scrolled {
+    min-height: 0;
+}
+.clip-list {
+    background: transparent;
+    min-width: 0;
+}
 .clip-list row.clip-row {
-    padding: 2px 8px;
-    border-radius: 12px;
-    transition: background 150ms ease;
+    margin: 2px 8px;
+    border-left: 3px solid transparent;
+    border-radius: 10px;
+    transition:
+        background 150ms ease,
+        border-color 150ms ease,
+        box-shadow 150ms ease;
+}
+.clip-list row.clip-row actionrow {
+    min-height: 58px;
+    padding: 4px 8px;
+}
+.clip-list row.clip-row actionrow .title {
+    font-weight: 600;
+}
+.clip-list row.clip-row actionrow .subtitle {
+    font-size: 0.78em;
+    opacity: 0.58;
 }
 .clip-list row.clip-row:selected {
-    background: alpha(@accent_bg_color, 0.18);
+    background: alpha(@accent_bg_color, 0.25);
+    border-left-color: shade(@accent_bg_color, 1.12);
+    box-shadow: inset 0 0 0 1px alpha(@accent_bg_color, 0.13);
 }
 .clip-list row.clip-row:hover:not(:selected) {
     background: alpha(@view_fg_color, 0.04);
 }
 .clip-type-icon { color: alpha(@view_fg_color, 0.55); }
 .clip-thumb-image {
-    border-radius: 6px;
-    min-width: 20px;
-    min-height: 20px;
+    border-radius: 8px;
+    min-width: 48px;
+    min-height: 48px;
 }
 .clip-pin-icon { color: @accent_color; opacity: 0.9; }
+.clip-group-header {
+    margin: 12px 12px 5px 14px;
+    font-size: 0.68em;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    opacity: 0.44;
+}
 .clip-preview-card {
-    background: alpha(@view_fg_color, 0.03);
-    border: 1px solid alpha(@view_fg_color, 0.08);
-    border-radius: 14px;
+    background: alpha(@view_fg_color, 0.018);
+    border-radius: 12px;
 }
 .preview-text {
     font-family: monospace;
-    padding: 16px;
+    padding: 20px 22px;
     background: transparent;
 }
 .preview-text.editable {
     background: alpha(@accent_bg_color, 0.08);
     border-radius: 10px;
 }
-.preview-info-pill {
-    background: alpha(@window_bg_color, 0.9);
-    border: 1px solid alpha(@view_fg_color, 0.08);
-    border-radius: 999px;
-    padding: 4px 12px;
+.clip-meta-bar {
+    min-height: 30px;
+    padding: 2px 14px;
+    border-top: 1px solid alpha(@view_fg_color, 0.045);
+    background: alpha(@window_bg_color, 0.2);
+}
+.preview-info {
     font-size: 0.8em;
     font-weight: 600;
-    opacity: 0.85;
+    opacity: 0.62;
+}
+.clip-actions {
+    padding: 10px 12px;
+    border-top: 1px solid alpha(@view_fg_color, 0.055);
+    background: alpha(@window_bg_color, 0.34);
+}
+.clip-actions button {
+    min-height: 34px;
+    padding-left: 12px;
+    padding-right: 12px;
+    border-radius: 9px;
+}
+.clip-actions button:focus-visible,
+.clip-toolbar button:focus-visible,
+.clip-search:focus-within {
+    outline: 2px solid alpha(@accent_bg_color, 0.7);
+    outline-offset: -2px;
+}
+.clip-actions box > button.destructive-action {
+    margin-left: 8px;
+}
+.clip-actions button.copy-success {
+    background: alpha(@success_bg_color, 0.82);
+    color: @success_fg_color;
+}
+.clip-header-action,
+.clip-clear-action {
+    min-width: 34px;
+    min-height: 34px;
+    border-radius: 999px;
+    background: alpha(@view_fg_color, 0.035);
+    transition: background 150ms ease, color 150ms ease;
+}
+.clip-header-action:hover {
+    background: alpha(@view_fg_color, 0.1);
+}
+.clip-clear-action {
+    color: alpha(@destructive_color, 0.72);
+    background: alpha(@destructive_bg_color, 0.055);
+}
+.clip-clear-action:hover {
+    color: @destructive_color;
+    background: alpha(@destructive_bg_color, 0.16);
 }
 "#;
