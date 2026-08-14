@@ -3,43 +3,32 @@
 
 set -Eeuo pipefail
 
+readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly CONFIG_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}/hypr"
 readonly MONITORS_DIR="${CONFIG_DIR}/monitors"
 readonly QUICKSHELL_PROFILE="${XDG_CONFIG_HOME:-${HOME}/.config}/quickshell/costa/profile.json"
+
+# shellcheck source=lib/atomic.sh
+source "${SCRIPT_DIR}/lib/atomic.sh"
 
 die() {
     printf 'Error: %s\n' "$1" >&2
     exit 1
 }
 
-atomic_write() {
-    local destination=$1 content=$2 temp_file
-
-    mkdir -p "$(dirname "${destination}")"
-    temp_file="$(mktemp "$(dirname "${destination}")/.$(basename "${destination}").XXXXXX")"
-    printf '%s\n' "${content}" > "${temp_file}"
-    chmod 0644 "${temp_file}"
-    mv -f "${temp_file}" "${destination}"
-}
-
 choose_mode() {
     local selection
 
-    command -v rofi >/dev/null 2>&1 ||
-        die "Rofi is required for interactive monitor selection."
-    selection="$(
-        printf '%s\n' \
-            "󰍹 Single / VM Auto-Detect" \
-            "󰍹 Dual 1440p Bare-Metal (DP-1 + HDMI-A-1)" |
-            rofi -dmenu -i -p "󰍹 Select Monitor Layout"
-    )"
-    [[ -n "${selection}" ]] || exit 0
-
-    if [[ "${selection}" == *Dual* ]]; then
-        printf 'dual\n'
-    else
-        printf 'single\n'
-    fi
+    printf 'Available monitor layouts:\n' >&2
+    printf '  1) Single / VM Auto-Detect\n' >&2
+    printf '  2) Dual 1440p Bare-Metal (DP-1 + HDMI-A-1)\n' >&2
+    printf 'Select layout [1-2]: ' >&2
+    read -r selection
+    case "${selection}" in
+        2) printf 'dual\n' ;;
+        1) printf 'single\n' ;;
+        *) exit 0 ;;
+    esac
 }
 
 if (($# > 1)); then
@@ -58,10 +47,14 @@ fi
 case "${MODE}" in
     single)
         PROFILE="single"
+        ROLE="single"
+        PRIMARY=""
         MESSAGE="Switched to Single / VM Auto-Detect Layout"
         ;;
     dual | dual-host)
         PROFILE="dual-host"
+        ROLE="dual-host"
+        PRIMARY="HDMI-A-1"
         MESSAGE="Switched to Dual 1440p Layout (DP-1 + HDMI-A-1)"
         ;;
     *)
@@ -77,31 +70,13 @@ atomic_write "${CONFIG_DIR}/monitors.lua" \
 require(\"monitors.monitors-${PROFILE}\")"
 
 if [[ -f "${QUICKSHELL_PROFILE}" ]]; then
-    if [[ "${PROFILE}" == "dual-host" ]]; then
-        python3 - "${QUICKSHELL_PROFILE}" <<'PY'
-import json
-import pathlib
-import sys
-
-path = pathlib.Path(sys.argv[1])
-data = json.loads(path.read_text(encoding="utf-8"))
-data["role"] = "dual-host"
-data["primary_monitor"] = "HDMI-A-1"
-path.write_text(json.dumps(data, indent=4) + "\n", encoding="utf-8")
-PY
-    else
-        python3 - "${QUICKSHELL_PROFILE}" <<'PY'
-import json
-import pathlib
-import sys
-
-path = pathlib.Path(sys.argv[1])
-data = json.loads(path.read_text(encoding="utf-8"))
-data["role"] = "single"
-data["primary_monitor"] = ""
-path.write_text(json.dumps(data, indent=4) + "\n", encoding="utf-8")
-PY
-    fi
+    command -v jq >/dev/null 2>&1 || die "jq is required to update Quickshell profile.json."
+    updated="$(
+        jq --arg role "${ROLE}" --arg primary "${PRIMARY}" \
+            '.role = $role | .primary_monitor = $primary' \
+            "${QUICKSHELL_PROFILE}"
+    )"
+    atomic_write "${QUICKSHELL_PROFILE}" "${updated}"
 fi
 
 if command -v hyprctl >/dev/null 2>&1 && pgrep -x Hyprland >/dev/null; then

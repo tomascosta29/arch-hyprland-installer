@@ -1,6 +1,13 @@
+arch-audit
+devtools
 eza
 fzf
+go
+npm
+rclone
 starship
+trivy
+wrangler
 zoxide
 zsh
 zsh-autosuggestions

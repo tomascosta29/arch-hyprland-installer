@@ -1,17 +1,19 @@
 # Asset provenance
 
-The repository currently contains three bundled wallpaper files:
+Theme packs no longer ship third-party wallpaper binaries. `theme-sync`
+generates a solid-color `wallpaper.png` from each pack's `background`
+palette color (1920×1080 PNG, stdlib Python only).
 
-| Theme | File | Recorded source/license |
+| Theme | Wallpaper | Provenance |
 |---|---|---|
-| Nordfox (`fcosta`) | `dotfiles/themes/fcosta/wallpaper.png` | Unknown |
-| Catppuccin Macchiato | `dotfiles/themes/catppuccin-macchiato/wallpaper.png` | Unknown |
-| Tokyo Night | `dotfiles/themes/tokyo-night/wallpaper.png` | Unknown |
+| `fcosta` | generated solid from `colors.css` | Owned — palette-derived |
+| Catppuccin Macchiato | generated solid from `colors.css` | Owned — palette-derived |
+| Tokyo Night | generated solid from `colors.css` | Owned — palette-derived |
 
-The Nordfox and Catppuccin files are byte-identical. The Tokyo Night file
-contains JPEG data despite its `.png` suffix.
+To ship custom artwork instead, place `wallpaper.png` or `wallpaper.jpg` in
+the pack and add an empty `.wallpaper-custom` marker file. Record the author,
+source URL, license name, and license text here before redistributing that
+artwork.
 
-These files predate the repository audit and contain no embedded attribution
-that establishes redistribution rights. Before publishing a release, replace
-them with owned or permissively licensed artwork and record the author, source
-URL, license name, and license text here.
+`theme-select` symlinks the present wallpaper to `hypr/current_wallpaper`
+(extensionless) for Hyprpaper / Hyprlock / SDDM sync.

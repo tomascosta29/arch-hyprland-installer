@@ -13,7 +13,9 @@ the Rust GTK4 `costa-utils` suite.
 
 ## Supported setup
 
-- UEFI x86-64 system using GPT and GRUB.
+- UEFI x86-64 system using GPT. GRUB remains the default compatibility
+  bootloader; an owner-controlled Secure Boot path using systemd-boot and a
+  signed Unified Kernel Image (UKI) is optional.
 - AMD CPU and AMD GPU as the primary hardware target.
 - QEMU/KVM guest using VirtIO graphics and the QEMU guest agent.
 - Dual-disk Windows installations discovered by GRUB through `os-prober`.
@@ -21,7 +23,7 @@ the Rust GTK4 `costa-utils` suite.
 - One normal user with sudo access; direct root login remains locked.
 
 The shared desktop baseline includes Mesa and graphics diagnostic tools. The
-bare-metal profile adds `amd-ucode`, RADV (`vulkan-radeon`), Bluetooth,
+bare-metal profile adds `amd-ucode`, RADV (`vulkan-radeon`),
 brightness controls, firmware updates, NVMe/SMART diagnostics, and NTFS support
 for the separate Windows disk. The VM profile adds only the QEMU guest and
 SPICE agents.
@@ -44,7 +46,6 @@ There is one default tool for each core job:
 | Night light | Hyprsunset |
 | Policy agent | Hyprpolkitagent |
 | Network | NetworkManager |
-| Bluetooth | BlueZ |
 | Audio | PipeWire + WirePlumber |
 | Package updates | Pacman + `checkupdates` |
 | System monitor | htop in Kitty |
@@ -92,24 +93,55 @@ The installer:
    clock health, and Arch mirror reachability before asking for a password or
    destructive confirmation;
 2. selects a detected `bare-metal` or `vm` package profile;
-3. requires the full canonical disk path as destructive confirmation;
-4. leaves every non-target disk untouched, allowing a separate Windows disk;
-5. creates a 1 GiB EFI partition and an ext4 root partition, then discovers and
+3. optionally provisions owner-controlled Secure Boot with systemd-boot, a
+   signed UKI, and Microsoft compatibility certificates;
+4. requires the full canonical disk path as destructive confirmation;
+5. leaves every non-target disk untouched, allowing a separate Windows disk;
+6. creates a 1 GiB EFI partition and an ext4 root partition, then discovers and
    verifies both through `lsblk` instead of guessing device suffixes;
-6. writes the generated filesystem table to `/etc/fstab`;
-7. installs the shared desktop packages and the selected hardware profile;
-8. creates the user before deploying dotfiles;
-9. enables NetworkManager, firewalld, and SDDM, plus Bluetooth on bare metal;
-10. configures SDDM login unlocking and password synchronization for GNOME
+7. writes the generated filesystem table to `/etc/fstab`;
+8. installs the shared desktop packages and the selected hardware profile;
+9. creates the user before deploying dotfiles;
+10. enables NetworkManager, firewalld, and SDDM;
+11. configures SDDM login unlocking and password synchronization for GNOME
     Keyring;
-11. applies the default Nordfox theme; and
-12. unmounts the target filesystems on success or failure.
+12. applies the default `fcosta` theme; and
+13. unmounts the target filesystems on success or failure.
 
 Remove the ISO and reboot after the success message.
 
 For a two-drive Windows setup, select only the drive dedicated to Arch. The
 installer destroys that selected drive, never repartitions the Windows drive,
 and includes the Windows boot entry when `os-prober` can discover it.
+
+### Optional Secure Boot
+
+The Secure Boot option deliberately uses systemd-boot and a UKI instead of the
+installer's GRUB compatibility path. Before starting the installer:
+
+1. disable Secure Boot in firmware;
+2. select the firmware's Custom Secure Boot mode;
+3. delete only the Platform Key (`PK`) to enter UEFI Setup Mode; and
+4. boot the Arch ISO in UEFI mode.
+
+The installer checks both `SecureBoot=0` and `SetupMode=1` before any disk is
+erased. When selected, it creates owner keys with `sbctl`, enrolls them together
+with Microsoft's certificates for option-ROM compatibility, embeds the kernel,
+microcode, initramfs, and command line in `/boot/EFI/Linux/arch-linux.efi`, and
+signs both systemd-boot paths. The mkinitcpio `sbctl` post-hook signs subsequent
+UKI rebuilds automatically.
+
+After the first successful installed-system boot, enable Secure Boot while
+leaving the firmware in Custom mode. Do not restore factory keys. Verify with:
+
+```bash
+sudo sbctl status
+bootctl list --no-pager
+journalctl -b -k --no-pager | grep -i 'secure boot'
+```
+
+Back up `/var/lib/sbctl` somewhere private if the owner keys must be recoverable.
+Firmware factory-key restoration remains the fallback if those keys are lost.
 
 ## VM profile
 
@@ -141,7 +173,7 @@ bare-metal profile.
 | `Super+B` | Firefox |
 | `Super+R` | Application menu |
 | `Super+V` | Clipboard history |
-| `Super+P` | Confirmed power menu |
+| `Super+P` | Quickshell power confirmation |
 | `Super+L` | Lock session |
 | `Print` | Capture the focused window |
 | `Super+Print` | Select and capture an area |
@@ -160,11 +192,24 @@ browsers so each role stays singular.
 
 ## Themes and monitors
 
-```bash
-~/.config/scripts/theme-select fcosta
-~/.config/scripts/theme-select catppuccin-macchiato
-~/.config/scripts/theme-select tokyo-night
+Each pack's **`colors.css`** is the single palette source. Derived files
+(GTK, Kitty, Dunst, Hyprland Lua, Firefox, Starship, Qt6ct, solid wallpaper) are
+generated by `theme-sync` and are not committed. Install and `deploy-user` run
+`theme-sync --all` before copying packs. Apply a theme with:
 
+```bash
+~/.config/scripts/theme-sync fcosta
+~/.config/scripts/theme-select fcosta
+```
+
+`theme-select` runs `theme-sync` automatically and also updates Starship,
+Qt6ct, icons (`Papirus-Dark`), and the Adwaita cursor. Switching themes still
+works for alternate packs (`catppuccin-macchiato`, `tokyo-night`, …) when present.
+
+Quickshell owns the bar Control Center and power confirmation. Costa Utils owns
+the app launcher, clipper, Bluetooth device manager, and theme/monitor pickers.
+
+```bash
 ~/.config/scripts/monitor-select single
 ~/.config/scripts/monitor-select dual
 
@@ -172,17 +217,19 @@ browsers so each role stays singular.
 ~/.config/scripts/desktop-settings --show
 ```
 
-Switching validates the color schema and Lua before changing state, then moves
+Switching validates the palette in `colors.css` before changing state, then moves
 every runtime consumer with one atomic `current-theme` symlink. Supervised
 services reload, Kitty receives `SIGUSR1`, and Costa Utils exits cleanly so its
 next invocation uses the new GTK theme. SDDM is deliberately installation-time
 only because a desktop user should not mutate `/usr/share`. Hyprland 0.55's Lua
-format is the only compositor configuration source. The dual profile targets:
+format is the only compositor configuration source. The default monitor profile is
+`single` (auto-detect). The optional dual-host profile (via
+`monitor-select dual` / costa-utils `--monitor-menu`) targets:
 
 - `DP-1`: 2560×1440 at 180 Hz with adaptive sync;
 - `HDMI-A-1`: 2560×1440 at 144 Hz.
 
-Use `single` in a VM or when connector names do not match.
+Use `single` when connector names do not match, in a VM, or on first boot.
 
 Display hotplug recovery is runtime-only: if unplugging a monitor leaves
 Hyprland with no active output, the user service enables an automatic fallback
@@ -288,10 +335,10 @@ Inside the chroot, useful checks are:
 
 ```bash
 cat /etc/fstab
-grub-mkconfig -o /boot/grub/grub.cfg
+grub-mkconfig -o /boot/grub/grub.cfg  # default GRUB path
+mkinitcpio -P                          # optional signed-UKI path
+sbctl status                           # optional Secure Boot status
 systemctl enable NetworkManager firewalld sddm
-# Bare metal only:
-systemctl enable bluetooth
 ```
 
 From a running Hyprland session:

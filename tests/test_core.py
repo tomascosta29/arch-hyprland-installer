@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import unittest
 from pathlib import Path
 
@@ -9,18 +10,26 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 COSTA_UTILS_ROOT = REPOSITORY_ROOT / "costa-utils"
 
 KNOWN_TARGETS = {
+    "--daemon",
     "--app-menu",
     "--runner",
     "--blinker",
     "--blinker-area",
+    "--blinker-window",
     "--blinker-manager",
     "--clipper",
+    "--bluetooth-menu",
+    "--monitor-menu",
+    "--theme-menu",
+    "--keybindings",
+    "--shutdown",
+}
+
+RETIRED_QUICKSHELL_OWNED = {
     "--power-menu",
     "--network-menu",
-    "--bluetooth-menu",
     "--volume-menu",
     "--control-center",
-    "--shutdown",
 }
 
 ALIASES = {
@@ -31,16 +40,16 @@ ALIASES = {
     "blinker-area": "--blinker-area",
     "blinker-manager": "--blinker-manager",
     "clipper": "--clipper",
-    "power-menu": "--power-menu",
-    "power": "--power-menu",
-    "network-menu": "--network-menu",
-    "network": "--network-menu",
     "bluetooth-menu": "--bluetooth-menu",
     "bluetooth": "--bluetooth-menu",
-    "volume-menu": "--volume-menu",
-    "volume": "--volume-menu",
-    "control-center": "--control-center",
+    "monitor-menu": "--monitor-menu",
+    "monitor": "--monitor-menu",
+    "theme-menu": "--theme-menu",
+    "theme": "--theme-menu",
+    "keybindings": "--keybindings",
+    "keys": "--keybindings",
     "shutdown": "--shutdown",
+    "daemon": "--daemon",
 }
 
 
@@ -64,10 +73,14 @@ def infer_target_from_argv0(argv0: str) -> str | None:
 class DispatchTests(unittest.TestCase):
     def test_named_and_flag_targets_resolve(self):
         self.assertEqual(resolve_target("--clipper"), "--clipper")
-        self.assertEqual(resolve_target("network"), "--network-menu")
-        self.assertEqual(resolve_target("CONTROL_CENTER"), "--control-center")
+        self.assertEqual(resolve_target("bluetooth"), "--bluetooth-menu")
         self.assertEqual(resolve_target("blinker-area"), "--blinker-area")
         self.assertEqual(resolve_target("shutdown"), "--shutdown")
+
+    def test_quickshell_owned_targets_are_retired(self):
+        for flag in RETIRED_QUICKSHELL_OWNED:
+            self.assertIsNone(resolve_target(flag), flag)
+            self.assertIsNone(resolve_target(flag.lstrip("-")), flag)
 
     def test_unknown_target_is_rejected(self):
         self.assertIsNone(resolve_target("not-a-real-tool"))
@@ -96,8 +109,19 @@ class CostaUtilsTreeTests(unittest.TestCase):
 
     def test_cli_surface_documents_known_flags(self):
         target_rs = (COSTA_UTILS_ROOT / "crates" / "costa-core" / "src" / "target.rs").read_text()
+        usage_match = re.search(r'pub const USAGE: &str = "([^"]+)"', target_rs)
+        self.assertIsNotNone(usage_match)
+        usage = usage_match.group(1)
         for flag in sorted(KNOWN_TARGETS):
-            self.assertIn(flag, target_rs, f"missing CLI flag {flag} in target.rs")
+            self.assertIn(flag, usage, f"missing CLI flag {flag} in USAGE")
+        for flag in sorted(RETIRED_QUICKSHELL_OWNED):
+            self.assertNotIn(flag, usage, f"retired CLI flag still in USAGE: {flag}")
+            # Match arm / string literal form for the retired flag.
+            self.assertNotIn(
+                f'=> "{flag}"',
+                target_rs,
+                f"retired CLI flag still dispatched: {flag}",
+            )
 
 
 if __name__ == "__main__":

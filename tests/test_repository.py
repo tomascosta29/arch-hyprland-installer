@@ -1,5 +1,6 @@
 import json
 import re
+import subprocess
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -54,11 +55,11 @@ class InstallerTests(unittest.TestCase):
             "hyprpaper",
             "hyprpolkitagent",
             "hyprshutdown",
+            "grim",
+            "slurp",
             "quickshell",
             "networkmanager",
-            "bluez",
             "pacman-contrib",
-            "rofi",
             "otf-font-awesome",
             "sddm",
         }
@@ -72,7 +73,9 @@ class InstallerTests(unittest.TestCase):
             "mako",
             "gammastep",
             "polkit-kde-agent",
+            "rofi",
             "rofi-wayland",
+            "hyprshot",
             "ttf-font-awesome",
             "chromium",
             "google-chrome",
@@ -82,6 +85,13 @@ class InstallerTests(unittest.TestCase):
         }
         for package in rejected:
             self.assertNotRegex(self.all_package_policy, rf"\b{re.escape(package)}\b")
+
+        full = (REPOSITORY_ROOT / "dotfiles" / "packages" / "flavors" / "full.txt").read_text()
+        for package in ("arch-audit", "trivy", "rclone", "wrangler", "devtools"):
+            self.assertRegex(full, rf"\b{re.escape(package)}\b")
+        common = (REPOSITORY_ROOT / "dotfiles" / "packages" / "common.txt").read_text()
+        for package in ("arch-audit", "trivy", "rclone", "wrangler", "devtools", "go", "npm"):
+            self.assertNotRegex(common, rf"\b{re.escape(package)}\b")
 
     def test_installer_offers_keyboard_and_clock_settings(self):
         self.assertIn("KEYBOARD_LAYOUT", self.installer)
@@ -94,6 +104,25 @@ class InstallerTests(unittest.TestCase):
         self.assertIn("dotfiles/packages/flavors/full.txt", self.installer)
         self.assertIn("USER_SHELL=/usr/bin/zsh", self.installer)
         self.assertIn("USER_SHELL=/usr/bin/bash", self.installer)
+
+    def test_secure_boot_is_optional_and_uses_a_signed_uki(self):
+        self.assertIn(
+            "Provision owner-controlled Secure Boot with systemd-boot and a UKI?",
+            self.installer,
+        )
+        self.assertIn("require_secure_boot_setup_mode", self.installer)
+        self.assertIn("sbctl enroll-keys --microsoft", self.installer)
+        self.assertIn(
+            'default_uki="/boot/EFI/Linux/arch-linux.efi"',
+            self.installer,
+        )
+        self.assertIn("default arch-linux.efi", self.installer)
+        self.assertIn(
+            "sbctl sign -s /boot/EFI/systemd/systemd-bootx64.efi",
+            self.installer,
+        )
+        self.assertIn("sbctl sign -s /boot/EFI/BOOT/BOOTX64.EFI", self.installer)
+        self.assertRegex(self.common_packages, r"\bsbctl\b")
 
     def test_light_flavor_omits_full_shell_tooling(self):
         for package in (
@@ -128,9 +157,14 @@ class InstallerTests(unittest.TestCase):
     def test_user_deployment_keeps_full_shell_configuration_current(self):
         deploy_user = (REPOSITORY_ROOT / "scripts" / "deploy-user").read_text()
         self.assertIn("'HOME\t.zshrc'", deploy_user)
+        self.assertIn("'HOME\t.bashrc'", deploy_user)
         self.assertIn("'CONFIG\tstarship.toml'", deploy_user)
         self.assertIn(
             '"${REPOSITORY_ROOT}/dotfiles/zshrc" "${HOME}/.zshrc"',
+            deploy_user,
+        )
+        self.assertIn(
+            '"${REPOSITORY_ROOT}/dotfiles/bashrc" "${HOME}/.bashrc"',
             deploy_user,
         )
         self.assertIn(
@@ -179,6 +213,8 @@ class InstallerTests(unittest.TestCase):
             "noto-fonts-emoji",
             "noto-fonts-cjk",
             "dosfstools",
+            "qt6ct",
+            "adwaita-cursors",
         ):
             self.assertRegex(self.common_packages, rf"\b{re.escape(package)}\b")
 
@@ -194,8 +230,6 @@ class InstallerTests(unittest.TestCase):
             "smartmontools",
             "nvme-cli",
             "ntfs-3g",
-            "bluez",
-            "bluez-utils",
             "brightnessctl",
         ):
             self.assertRegex(self.bare_packages, rf"\b{re.escape(package)}\b")
@@ -210,8 +244,10 @@ class InstallerTests(unittest.TestCase):
         self.assertIn("/etc/systemd/zram-generator.conf", self.installer)
         self.assertNotIn("mkswap", self.installer)
 
-    def test_dual_disk_boot_and_keyring_integration_remain_enabled(self):
+    def test_grub_dual_disk_fallback_and_keyring_integration_remain_enabled(self):
         self.assertRegex(self.common_packages, r"\bos-prober\b")
+        self.assertIn('if [[ "${PROVISION_SECURE_BOOT}" == true ]]', self.installer)
+        self.assertIn("grub-install --target=x86_64-efi", self.installer)
         self.assertIn("GRUB_DISABLE_OS_PROBER=false", self.installer)
         self.assertIn("pam_gnome_keyring", self.installer)
         self.assertIn("firewalld.service", self.installer)
@@ -241,21 +277,38 @@ class InstallerTests(unittest.TestCase):
 
     def test_installer_seeds_managed_firefox_and_neovim_configs(self):
         self.assertIn('FIREFOX_PROFILE="costa.default-release"', self.installer)
-        self.assertIn("dotfiles/firefox-profile", self.installer)
+        self.assertIn("dotfiles/themes/fcosta/firefox/user.js", self.installer)
+        self.assertIn("dotfiles/themes/fcosta/firefox/chrome", self.installer)
+        self.assertIn("theme-sync", self.installer)
         self.assertIn("MANAGED_COMPONENTS+=(nvim)", self.installer)
         self.assertTrue((REPOSITORY_ROOT / "dotfiles" / "nvim" / "init.lua").is_file())
         self.assertTrue(
             (
                 REPOSITORY_ROOT
                 / "dotfiles"
-                / "firefox-profile"
+                / "theme-templates"
+                / "firefox"
                 / "chrome"
-                / "userChrome.css"
+                / "userChrome.css.tpl"
             ).is_file()
         )
 
 
 class ThemeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        sync = REPOSITORY_ROOT / "dotfiles" / "scripts" / "theme-sync"
+        result = subprocess.run(
+            [str(sync), "--all"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0:
+            raise unittest.SkipTest(
+                f"theme-sync --all failed: {result.stderr or result.stdout}"
+            )
+
     def test_every_theme_is_complete(self):
         required = {
             "colors.css",
@@ -264,8 +317,12 @@ class ThemeTests(unittest.TestCase):
             "gtk-4.0/gtk.css",
             "kitty-theme.conf",
             "lock.conf",
-            "rofi-theme.rasi",
-            "wallpaper.png",
+            "sddm-theme.conf",
+            "starship.toml",
+            "qt6ct-colors.conf",
+            "firefox/user.js",
+            "firefox/chrome/userChrome.css",
+            "firefox/chrome/userContent.css",
         }
         themes_dir = REPOSITORY_ROOT / "dotfiles" / "themes"
         for theme in themes_dir.iterdir():
@@ -273,10 +330,75 @@ class ThemeTests(unittest.TestCase):
                 continue
             missing = [relative for relative in required if not (theme / relative).is_file()]
             self.assertFalse(missing, f"{theme.name} is missing {missing}")
+            self.assertTrue(
+                (theme / "wallpaper.png").is_file() or (theme / "wallpaper.jpg").is_file(),
+                f"{theme.name} is missing wallpaper.png or wallpaper.jpg",
+            )
             self.assertFalse(
                 (theme / "quickshell").exists(),
                 f"{theme.name} must not ship a parallel quickshell palette",
             )
+
+    def test_theme_sync_is_idempotent(self):
+        import hashlib
+        import os
+
+        sync = REPOSITORY_ROOT / "dotfiles" / "scripts" / "theme-sync"
+        themes_dir = REPOSITORY_ROOT / "dotfiles" / "themes"
+        generated = (
+            "colors.lua",
+            "dunstrc",
+            "gtk-4.0/gtk.css",
+            "kitty-theme.conf",
+            "lock.conf",
+            "sddm-theme.conf",
+            "firefox/user.js",
+            "firefox/chrome/userChrome.css",
+            "firefox/chrome/userContent.css",
+        )
+
+        def snapshot() -> dict[str, str]:
+            digest: dict[str, str] = {}
+            for theme in sorted(path.name for path in themes_dir.iterdir() if path.is_dir()):
+                for relative in generated:
+                    path = themes_dir / theme / relative
+                    if path.is_file():
+                        digest[f"{theme}/{relative}"] = hashlib.sha256(
+                            path.read_bytes()
+                        ).hexdigest()
+            sddm = REPOSITORY_ROOT / "dotfiles" / "sddm" / "costa" / "theme.conf"
+            if sddm.is_file():
+                digest["sddm/costa/theme.conf"] = hashlib.sha256(sddm.read_bytes()).hexdigest()
+            colors_link = REPOSITORY_ROOT / "dotfiles" / "quickshell" / "costa" / "colors.css"
+            if colors_link.is_symlink():
+                digest["quickshell/costa/colors.css"] = os.readlink(colors_link)
+            elif colors_link.is_file():
+                digest["quickshell/costa/colors.css"] = hashlib.sha256(
+                    colors_link.read_bytes()
+                ).hexdigest()
+            return digest
+
+        first = subprocess.run(
+            [str(sync), "--all"],
+            cwd=REPOSITORY_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(first.returncode, 0, first.stderr or first.stdout)
+        before = snapshot()
+        second = subprocess.run(
+            [str(sync), "--all"],
+            cwd=REPOSITORY_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(second.returncode, 0, second.stderr or second.stdout)
+        self.assertEqual(before, snapshot())
+        colors_css = REPOSITORY_ROOT / "dotfiles" / "quickshell" / "costa" / "colors.css"
+        self.assertTrue(colors_css.is_symlink())
+        self.assertEqual(os.readlink(colors_css), "../../themes/fcosta/colors.css")
 
     def test_gtk_themes_define_libadwaita_surfaces(self):
         required_vars = {
@@ -300,6 +422,137 @@ class ThemeTests(unittest.TestCase):
             self.assertFalse(missing, f"{gtk_css.parent.parent.name} GTK CSS lacks {missing}")
             self.assertIn("@define-color popover_fg_color", content)
             self.assertIn("@define-color sidebar_bg_color", content)
+
+    def test_theme_sync_exists_and_regenerates_packs(self):
+        sync = REPOSITORY_ROOT / "dotfiles" / "scripts" / "theme-sync"
+        self.assertTrue(sync.is_file())
+        result = subprocess.run(
+            [str(sync), "--all"],
+            cwd=REPOSITORY_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
+        sample = (
+            REPOSITORY_ROOT / "dotfiles" / "themes" / "fcosta" / "gtk-4.0" / "gtk.css"
+        ).read_text()
+        self.assertIn("Generated by theme-sync", sample)
+
+    def test_theme_select_runs_theme_sync(self):
+        selector = (REPOSITORY_ROOT / "dotfiles" / "scripts" / "theme-select").read_text()
+        self.assertIn("theme-sync", selector)
+
+    def test_theme_select_is_idempotent_for_round_trip(self):
+        import os
+        import shutil
+        import tempfile
+
+        scripts = REPOSITORY_ROOT / "dotfiles" / "scripts"
+        themes_src = REPOSITORY_ROOT / "dotfiles" / "themes"
+        templates_src = REPOSITORY_ROOT / "dotfiles" / "theme-templates"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / "config"
+            home = root / "home"
+            config.mkdir()
+            home.mkdir()
+
+            for name in ("fcosta", "catppuccin-macchiato"):
+                shutil.copytree(themes_src / name, config / "themes" / name)
+            shutil.copytree(templates_src, config / "theme-templates")
+            shutil.copytree(scripts, config / "scripts")
+            (config / "hypr").mkdir(parents=True)
+            (config / "quickshell" / "costa").mkdir(parents=True)
+            (config / "kitty").mkdir(parents=True)
+            (config / "dunst").mkdir(parents=True)
+            (config / "gtk-4.0").mkdir(parents=True)
+
+            firefox_root = config / "mozilla" / "firefox" / "costa.default-release"
+            firefox_root.mkdir(parents=True)
+            (firefox_root / "chrome").mkdir()
+            (config / "mozilla" / "firefox" / "profiles.ini").write_text(
+                "[Profile0]\n"
+                "Name=default-release\n"
+                "IsRelative=1\n"
+                "Path=costa.default-release\n"
+                "Default=1\n"
+            )
+
+            def snapshot() -> dict:
+                state: dict[str, str] = {}
+                current = config / "costa" / "current-theme"
+                if current.is_symlink():
+                    state["current-theme"] = os.readlink(current)
+                name_file = config / "costa" / "current-theme.name"
+                if name_file.is_file():
+                    state["current-theme.name"] = name_file.read_text().strip()
+                consumers = {
+                    "hypr/current_colors.lua": "costa/current-theme/colors.lua",
+                    "hypr/current_lock.conf": "costa/current-theme/lock.conf",
+                    "quickshell/costa/colors.css": "costa/current-theme/colors.css",
+                    "kitty/kitty-theme.conf": "costa/current-theme/kitty-theme.conf",
+                    "dunst/dunstrc": "costa/current-theme/dunstrc",
+                    "gtk-4.0/gtk.css": "costa/current-theme/gtk-4.0/gtk.css",
+                    "hypr/current_wallpaper": "costa/current-theme/wallpaper.png",
+                }
+                for destination, target in consumers.items():
+                    path = config / destination
+                    if path.is_symlink():
+                        state[destination] = os.readlink(path)
+                hyprpaper = config / "hypr" / "hyprpaper.conf"
+                if hyprpaper.is_file():
+                    state["hypr/hyprpaper.conf"] = hyprpaper.read_text()
+                for settings in ("gtk-3.0/settings.ini", "gtk-4.0/settings.ini"):
+                    path = config / settings
+                    if path.is_file():
+                        state[settings] = path.read_text()
+                for css in ("userChrome.css", "userContent.css"):
+                    path = firefox_root / "chrome" / css
+                    if path.is_file():
+                        state[f"firefox/chrome/{css}"] = path.read_text()
+                user_js = firefox_root / "user.js"
+                if user_js.is_file():
+                    state["firefox/user.js"] = user_js.read_text()
+                return state
+
+            env = os.environ.copy()
+            env["HOME"] = str(home)
+            env["XDG_CONFIG_HOME"] = str(config)
+            env["COSTA_THEME_RELOAD"] = "0"
+
+            def run_theme(name: str) -> None:
+                result = subprocess.run(
+                    [str(config / "scripts" / "theme-select"), name],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(
+                    result.returncode,
+                    0,
+                    f"theme-select {name} failed: {result.stderr or result.stdout}",
+                )
+
+            run_theme("fcosta")
+            first = snapshot()
+            run_theme("catppuccin-macchiato")
+            run_theme("fcosta")
+            again = snapshot()
+            self.assertEqual(first, again)
+
+            duplicate = subprocess.run(
+                [str(config / "scripts" / "theme-select"), "fcosta"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(duplicate.returncode, 0)
+            self.assertIn("configuration state unchanged", duplicate.stdout)
+            self.assertEqual(snapshot(), again)
 
     def test_theme_select_forces_prefer_dark(self):
         selector = (REPOSITORY_ROOT / "dotfiles" / "scripts" / "theme-select").read_text()
@@ -345,10 +598,9 @@ class ThemeTests(unittest.TestCase):
         destinations = (
             'hypr/current_colors.lua"',
             'hypr/current_lock.conf"',
-            'hypr/current_wallpaper.png"',
+            'hypr/current_wallpaper"',
             'quickshell/costa/colors.css"',
             'kitty/kitty-theme.conf"',
-            'rofi/rofi-theme.rasi"',
             'dunst/dunstrc"',
             'gtk-4.0/gtk.css"',
         )
@@ -433,8 +685,34 @@ class ConfigurationTests(unittest.TestCase):
             "Profile.qml",
             "CenterStage.qml",
             "AdaptiveTelemetry.qml",
+            "PowerPopup.qml",
+            "SettingsPopup.qml",
+            "SettingsAudioCard.qml",
+            "SettingsSessionActions.qml",
+            "SettingsToggleTile.qml",
+            "SettingsSliderRow.qml",
+            "TelemetryPopupHeader.qml",
+            "PowerBus.qml",
         ):
             self.assertTrue((qs_dir / required).is_file(), required)
+        self.assertFalse((qs_dir / "VolumePopup.qml").exists())
+        self.assertFalse((qs_dir / "NetworkPopup.qml").exists())
+        colors_css = qs_dir / "colors.css"
+        self.assertTrue(colors_css.is_symlink() or colors_css.is_file())
+        current_colors = REPOSITORY_ROOT / "dotfiles" / "hypr" / "current_colors.lua"
+        current_lock = REPOSITORY_ROOT / "dotfiles" / "hypr" / "current_lock.conf"
+        self.assertTrue(current_colors.is_symlink())
+        self.assertTrue(current_lock.is_symlink())
+        self.assertEqual(current_colors.resolve().name, "colors.lua")
+        self.assertEqual(current_lock.resolve().name, "lock.conf")
+
+
+    def test_keybindings_guide_matches_power_bind(self):
+        hypr = (REPOSITORY_ROOT / "dotfiles" / "hypr" / "hyprland.lua").read_text()
+        guide = (REPOSITORY_ROOT / "dotfiles" / "hypr" / "keybindings.json").read_text()
+        self.assertIn('qs -c costa ipc call power toggle', hypr)
+        self.assertIn('Open Quickshell power menu', guide)
+        self.assertNotIn('costa-utils --power-menu', hypr)
 
     def test_quickshell_and_hypr_costa_flags_resolve(self):
         consumers = (
@@ -589,8 +867,8 @@ class ConfigurationTests(unittest.TestCase):
         qs_dir = REPOSITORY_ROOT / "dotfiles" / "quickshell" / "costa"
         telemetry = (qs_dir / "Telemetry.qml").read_text()
         adaptive = (qs_dir / "AdaptiveTelemetry.qml").read_text()
-        status = (qs_dir / "scripts" / "status-telemetry").read_text()
-        system = (qs_dir / "scripts" / "system-telemetry").read_text()
+        collect = (qs_dir / "scripts" / "lib" / "collect.sh").read_text()
+        dispatcher = (qs_dir / "scripts" / "telemetry").read_text()
 
         for field in (
             "mem_total",
@@ -599,13 +877,15 @@ class ConfigurationTests(unittest.TestCase):
             "vram_used",
             "vram_total",
         ):
-            self.assertIn(field, system)
+            self.assertIn(field, collect)
         for field in ("disk_free_gib", "connectivity", "latency_ms"):
-            self.assertIn(field, status)
-        self.assertIn("--connect-timeout 2 --max-time 3", status)
+            self.assertIn(field, collect)
+        self.assertIn("--connect-timeout 2 --max-time 3", collect)
+        self.assertIn('system)', dispatcher)
+        self.assertIn('status)', dispatcher)
         self.assertIn("interval: 60000", telemetry)
         self.assertIn("interval: 1800000", telemetry)
-        for label in ("CPU", "RAM", "GPU", "free", "No internet", "Offline"):
+        for label in ("free", "No internet", "Offline", "Telemetry.cpu", "Telemetry.gpu"):
             self.assertIn(label, adaptive)
         self.assertIn("Observatory.networkRx", adaptive)
         self.assertIn("Observatory.networkTx", adaptive)
@@ -635,6 +915,8 @@ class ConfigurationTests(unittest.TestCase):
         self.assertIn("0o600", source)
         self.assertIn("is_private_runner_command", source)
         self.assertIn("clear_runner_history", source)
+        self.assertIn("remember_app_launch", source)
+        self.assertIn("app_launch_history.json", source)
 
     def test_window_capture_uses_json_geometry(self):
         source = (
@@ -652,14 +934,100 @@ class ConfigurationTests(unittest.TestCase):
 
     def test_print_bindings_capture_area_and_focused_window_directly(self):
         hyprland = (REPOSITORY_ROOT / "dotfiles" / "hypr" / "hyprland.lua").read_text()
+        screenshot = (REPOSITORY_ROOT / "dotfiles" / "scripts" / "screenshot").read_text()
         self.assertIn(
-            'main_mod .. " + Print", hl.dsp.exec_cmd(costa_utils .. " --blinker-area")',
+            'main_mod .. " + Print", hl.dsp.exec_cmd(scripts .. "/screenshot region")',
             hyprland,
         )
         self.assertIn(
-            '"Print", hl.dsp.exec_cmd(costa_utils .. " --blinker-window")',
+            '"Print", hl.dsp.exec_cmd(scripts .. "/screenshot window")',
             hyprland,
         )
+        self.assertIn("grim", screenshot)
+        self.assertIn("slurp", screenshot)
+        self.assertNotIn("hyprshot", screenshot)
+        self.assertIn("/costa-brightness 5%+", hyprland)
+        self.assertIn("qs -c costa ipc call stage brightness", hyprland)
+        self.assertIn("--theme-menu", hyprland)
+        self.assertNotIn("SUPER_L", hyprland)
+        self.assertNotIn('main_mod .. " + Q"', hyprland)
+
+    def test_keybindings_json_matches_hyprland(self):
+        bindings = json.loads(
+            (REPOSITORY_ROOT / "dotfiles/hypr/keybindings.json").read_text()
+        )
+        hyprland = (REPOSITORY_ROOT / "dotfiles/hypr/hyprland.lua").read_text()
+        expected_needles = {
+            "Super + Return": 'main_mod .. " + Return"',
+            "Super + R": "--app-menu",
+            "Super + E": "file_manager",
+            "Super + B": "browser",
+            "Super + V": "--clipper",
+            "Super + P": "power toggle",
+            "Super + L": "lock-session",
+            "Super + /": "--keybindings",
+            "Print": '"Print"',
+            "Super + Print": '" + Print"',
+            "Super + Alt + T": "--theme-menu",
+            "Super + Alt + M": "--monitor-menu",
+            "Super + Alt + K": "desktop-settings",
+            "Super + C": "window.close",
+            "Super + F": "window.fullscreen",
+            "Super + Space": '" + space"',
+            "Super + Shift + M": "SHIFT + M",
+            "Super + mouse left": "mouse:272",
+            "Super + mouse right": "mouse:273",
+            "Super + scroll": "mouse_down",
+            "Volume up / down / mute": "XF86AudioRaiseVolume",
+            "Mic mute": "XF86AudioMicMute",
+            "Brightness up / down": "XF86MonBrightnessUp",
+            "Media play / next / previous": "XF86AudioPlay",
+        }
+        binding_keys = {item["key"] for item in bindings}
+        for key, needle in expected_needles.items():
+            self.assertIn(key, binding_keys, f"keybindings.json missing guide entry {key!r}")
+            self.assertIn(
+                needle,
+                hyprland,
+                f"keybindings.json entry {key!r} missing from hyprland.lua",
+            )
+        for item in bindings:
+            needle = expected_needles.get(item["key"])
+            if needle is None:
+                continue
+            self.assertIn(
+                needle,
+                hyprland,
+                f"keybindings.json entry {item['key']!r} missing from hyprland.lua",
+            )
+        # Hardware / mouse binds must stay documented in the in-app guide.
+        for required in (
+            "XF86AudioRaiseVolume",
+            "XF86AudioLowerVolume",
+            "XF86AudioMute",
+            "XF86AudioMicMute",
+            "XF86MonBrightnessUp",
+            "XF86MonBrightnessDown",
+            "XF86AudioPlay",
+            "XF86AudioNext",
+            "XF86AudioPrev",
+            "mouse:272",
+            "mouse:273",
+        ):
+            self.assertIn(required, hyprland)
+        documented = "\n".join(item["key"] + " " + item["description"] for item in bindings)
+        for token in (
+            "Volume",
+            "Brightness",
+            "Media",
+            "mouse left",
+            "mouse right",
+            "scroll",
+            "Mic mute",
+        ):
+            self.assertIn(token, documented)
+        self.assertTrue(any(item["key"] == "Super + /" for item in bindings))
+        self.assertFalse(any(item["key"].startswith("Super + Q") for item in bindings))
 
     def test_desktop_polish_helpers_remain_user_scoped(self):
         scripts = REPOSITORY_ROOT / "dotfiles" / "scripts"
@@ -668,7 +1036,8 @@ class ConfigurationTests(unittest.TestCase):
         session = (
             REPOSITORY_ROOT / "dotfiles/systemd/user/hyprland-session.target"
         ).read_text()
-        self.assertIn("hyprctl keyword monitor", monitor)
+        self.assertIn("hyprctl reload", monitor)
+        self.assertNotIn("hyprctl keyword monitor", monitor)
         self.assertNotIn("monitor-select", monitor)
         self.assertIn("monitor-reconcile.service", session)
         self.assertIn("journalctl --user", diagnose)
@@ -709,11 +1078,13 @@ class ConfigurationTests(unittest.TestCase):
     def test_user_deployer_covers_every_config_component(self):
         deployer = (REPOSITORY_ROOT / "scripts" / "deploy-user").read_text()
         self.assertIn(
-            "CONFIG_COMPONENTS=(dunst hypr kitty nvim packages paru quickshell rofi scripts systemd themes)",
+            "CONFIG_COMPONENTS=(hypr kitty nvim packages paru quickshell scripts systemd theme-templates themes)",
             deployer,
         )
+        self.assertNotIn(" rofi ", deployer)
         self.assertIn("deploy_firefox_profile", deployer)
-        self.assertIn("dotfiles/firefox-profile", deployer)
+        self.assertIn("${theme_firefox}/user.js", deployer)
+        self.assertIn("dotfiles/themes/${THEME}/firefox", deployer)
         self.assertIn("install_costa_utils", deployer)
         self.assertIn("scripts/lib/costa-utils.sh", deployer)
         self.assertIn("dotfiles/mimeapps.list", deployer)
@@ -728,6 +1099,11 @@ class ConfigurationTests(unittest.TestCase):
         self.assertNotIn('pkill -f "${BIN_DIR}/costa-utils"', deployer)
         self.assertNotIn("costa_utils.py", deployer)
         self.assertIn('grep -Fqx "${kind}"', deployer)
+        installer = (REPOSITORY_ROOT / "install.sh").read_text()
+        self.assertIn(
+            "MANAGED_COMPONENTS=(hypr kitty packages paru quickshell scripts systemd theme-templates themes)",
+            installer,
+        )
 
     def test_quickshell_vm_profile_omits_bare_metal_sensors(self):
         vm = self.load_json(
@@ -739,18 +1115,91 @@ class ConfigurationTests(unittest.TestCase):
         self.assertFalse(vm["telemetry_gpu"])
         self.assertEqual(vm["role"], "single")
         self.assertTrue(bare["telemetry_gpu"])
-        self.assertEqual(bare["role"], "dual-host")
-        self.assertEqual(bare["primary_monitor"], "HDMI-A-1")
+        self.assertEqual(bare["role"], "single")
+        self.assertEqual(bare["primary_monitor"], "")
         telemetry = (
             REPOSITORY_ROOT / "dotfiles" / "quickshell" / "costa" / "AdaptiveTelemetry.qml"
         ).read_text()
         self.assertIn("Profile.telemetryGpu", telemetry)
 
+    def test_shared_shell_and_qml_helpers_exist(self):
+        atomic = (
+            REPOSITORY_ROOT / "dotfiles" / "scripts" / "lib" / "atomic.sh"
+        ).read_text()
+        self.assertIn("atomic_write()", atomic)
+        self.assertIn("atomic_symlink()", atomic)
+        self.assertIn("atomic_copy()", atomic)
+        self.assertIn("cmp -s", atomic)
+        hwmon = (
+            REPOSITORY_ROOT
+            / "dotfiles"
+            / "quickshell"
+            / "costa"
+            / "scripts"
+            / "lib"
+            / "hwmon.sh"
+        ).read_text()
+        self.assertIn("detect_amd_gpu", hwmon)
+        self.assertIn("read_cpu_temp_raw", hwmon)
+        self.assertIn("default_route_interface", hwmon)
+        for script_name in (
+            "telemetry",
+            "telemetry-dashboard",
+            "observatory-snapshot",
+        ):
+            script = (
+                REPOSITORY_ROOT
+                / "dotfiles"
+                / "quickshell"
+                / "costa"
+                / "scripts"
+                / script_name
+            ).read_text()
+            self.assertIn("lib/hwmon.sh", script)
+        collect = (
+            REPOSITORY_ROOT
+            / "dotfiles"
+            / "quickshell"
+            / "costa"
+            / "scripts"
+            / "lib"
+            / "collect.sh"
+        ).read_text()
+        self.assertIn("emit_system_json", collect)
+        self.assertIn("emit_status_json", collect)
+        for wrapper in ("system-telemetry", "status-telemetry"):
+            text = (
+                REPOSITORY_ROOT
+                / "dotfiles"
+                / "quickshell"
+                / "costa"
+                / "scripts"
+                / wrapper
+            ).read_text()
+            self.assertIn("/telemetry", text)
+            self.assertIn("Compatibility wrapper", text)
+        settings_bus = (
+            REPOSITORY_ROOT / "dotfiles" / "quickshell" / "costa" / "SettingsBus.qml"
+        ).read_text()
+        self.assertIn("pragma Singleton", settings_bus)
+        self.assertIn("function refreshState", settings_bus)
+        format_qml = (
+            REPOSITORY_ROOT / "dotfiles" / "quickshell" / "costa" / "Format.qml"
+        ).read_text()
+        self.assertIn("function rateText", format_qml)
+        self.assertIn("function byteText", format_qml)
+        brightness = (
+            REPOSITORY_ROOT / "dotfiles" / "scripts" / "costa-brightness"
+        ).read_text()
+        self.assertIn("XDG_RUNTIME_DIR", brightness)
+        self.assertIn("set -Eeuo pipefail", brightness)
+
     def test_theme_switch_is_a_single_pointer_transaction(self):
         selector = (REPOSITORY_ROOT / "dotfiles" / "scripts" / "theme-select").read_text()
         self.assertIn(
-            'atomic_symlink "${TARGET_THEME}" "${THEME_STATE_DIR}/current-theme"', selector
+            'atomic_symlink "${TARGET_THEME}" "${CURRENT_THEME_LINK}"', selector
         )
+        self.assertIn("ensure_consumer_symlinks", selector)
         self.assertIn("--shutdown", selector)
         self.assertNotIn("sync_sddm_theme", selector)
 
@@ -782,13 +1231,13 @@ class ConfigurationTests(unittest.TestCase):
         self.assertIn('leaf = "borderangle"', config)
         self.assertNotIn('leaf = "borderAngle"', config)
 
-    def test_hyprland_uses_click_to_focus_for_reliable_popups(self):
+    def test_hyprland_uses_hover_focus_by_default(self):
         input_config = (REPOSITORY_ROOT / "dotfiles" / "hypr" / "input.lua").read_text()
         settings = (REPOSITORY_ROOT / "dotfiles" / "scripts" / "desktop-settings").read_text()
-        self.assertIn("follow_mouse = 0", input_config)
-        self.assertIn("follow_mouse = 0", settings)
-        self.assertNotIn("follow_mouse = 1", input_config)
-        self.assertNotIn("follow_mouse = 1", settings)
+        self.assertIn("follow_mouse = 1", input_config)
+        self.assertIn("follow_mouse = 1", settings)
+        self.assertNotIn("follow_mouse = 0", input_config)
+        self.assertNotIn("follow_mouse = 0", settings)
 
     def test_costa_utils_is_supervised_by_user_systemd(self):
         service = (

@@ -1,7 +1,6 @@
 amd-ucode
-bluez
-bluez-utils
 brightnessctl
+ddcutil
 fwupd
 ntfs-3g
 nvme-cli

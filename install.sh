@@ -47,8 +47,8 @@ require_commands() {
     local command_name
 
     for command_name in \
-        arch-chroot curl findmnt genfstab lsblk mkfs.ext4 mkfs.fat mount \
-        mountpoint pacstrap partprobe readlink sfdisk swapon timedatectl udevadm umount; do
+        arch-chroot curl find findmnt genfstab lsblk mkfs.ext4 mkfs.fat mount \
+        mountpoint od pacstrap partprobe readlink sfdisk swapon timedatectl udevadm umount; do
         command -v "${command_name}" >/dev/null 2>&1 ||
             die "Required command '${command_name}' is unavailable. Boot the current Arch ISO."
     done
@@ -70,6 +70,28 @@ preflight_installation() {
         --output /dev/null \
         https://geo.mirror.pkgbuild.com/core/os/x86_64/core.db ||
         die "Could not reach an Arch package mirror. Fix networking before installation."
+}
+
+require_secure_boot_setup_mode() {
+    local secure_boot_file setup_mode_file secure_boot_value setup_mode_value
+
+    setup_mode_file="$(
+        find /sys/firmware/efi/efivars \
+            -maxdepth 1 -type f -name 'SetupMode-*' -print -quit
+    )"
+    secure_boot_file="$(
+        find /sys/firmware/efi/efivars \
+            -maxdepth 1 -type f -name 'SecureBoot-*' -print -quit
+    )"
+    [[ -n "${setup_mode_file}" && -n "${secure_boot_file}" ]] ||
+        die "Could not read the firmware Secure Boot state."
+
+    setup_mode_value="$(od -An -t u1 -j 4 -N 1 "${setup_mode_file}" | tr -d '[:space:]')"
+    secure_boot_value="$(od -An -t u1 -j 4 -N 1 "${secure_boot_file}" | tr -d '[:space:]')"
+    [[ "${secure_boot_value}" == 0 ]] ||
+        die "Disable Secure Boot in firmware before using the provisioning option."
+    [[ "${setup_mode_value}" == 1 ]] ||
+        die "Secure Boot provisioning requires UEFI Setup Mode. Disable Secure Boot, select Custom mode, delete only the Platform Key (PK), then rerun the installer."
 }
 
 validate_target_disk() {
@@ -195,6 +217,19 @@ if [[ "${INSTALL_FLAVOR}" != "full" && "${INSTALL_FLAVOR}" != "light" ]]; then
     die "Installation flavor must be 'full' or 'light'."
 fi
 
+read -r -p \
+    "Provision owner-controlled Secure Boot with systemd-boot and a UKI? [y/N]: " \
+    SECURE_BOOT_ANSWER
+case "${SECURE_BOOT_ANSWER,,}" in
+    y | yes) PROVISION_SECURE_BOOT=true ;;
+    "" | n | no) PROVISION_SECURE_BOOT=false ;;
+    *) die "Secure Boot selection must be 'yes' or 'no'." ;;
+esac
+unset SECURE_BOOT_ANSWER
+if [[ "${PROVISION_SECURE_BOOT}" == true ]]; then
+    require_secure_boot_setup_mode
+fi
+
 read -r -p "Target whole disk (for example /dev/vda or /dev/nvme1n1): " DISK
 read -r -p "Hostname [${DEFAULT_HOSTNAME}]: " HOSTNAME
 
@@ -255,6 +290,8 @@ wait_for_partition "${PART_ROOT}"
 log "[2/7] Formatting partitions..."
 mkfs.fat -F 32 -n EFI "${PART_EFI}"
 mkfs.ext4 -F -L arch-root "${PART_ROOT}"
+ROOT_UUID="$(lsblk -dnro UUID "${PART_ROOT}")"
+[[ -n "${ROOT_UUID}" ]] || die "Could not determine the root filesystem UUID."
 
 log "[3/7] Mounting filesystems..."
 mount "${PART_ROOT}" /mnt
@@ -309,7 +346,8 @@ grep -Eq '[[:space:]]/boot[[:space:]]' /mnt/etc/fstab ||
 log "[6/7] Configuring the installed system..."
 arch-chroot /mnt /bin/bash -s -- \
     "${HOSTNAME}" "${USERNAME}" "${TIMEZONE}" "${KEYBOARD_LAYOUT}" \
-    "${INSTALL_PROFILE}" "${INSTALL_FLAVOR}" <<'CHROOT'
+    "${INSTALL_PROFILE}" "${INSTALL_FLAVOR}" "${PROVISION_SECURE_BOOT}" \
+    "${ROOT_UUID}" <<'CHROOT'
 set -Eeuo pipefail
 
 readonly INSTALL_HOSTNAME=$1
@@ -318,6 +356,8 @@ readonly INSTALL_TIMEZONE=$3
 readonly INSTALL_KEYBOARD=$4
 readonly INSTALL_PROFILE=$5
 readonly INSTALL_FLAVOR=$6
+readonly PROVISION_SECURE_BOOT=$7
+readonly ROOT_UUID=$8
 readonly USER_HOME="/home/${INSTALL_USERNAME}"
 
 ln -sf "/usr/share/zoneinfo/${INSTALL_TIMEZONE}" /etc/localtime
@@ -369,20 +409,73 @@ esac
 PROFILE
 chmod 0644 /etc/profile.d/10-user-local-bin.sh
 
-grub-install --target=x86_64-efi --efi-directory=/boot --bootloader-id=GRUB
-if grep -q '^#GRUB_DISABLE_OS_PROBER=' /etc/default/grub; then
-    sed -i 's/^#GRUB_DISABLE_OS_PROBER=.*/GRUB_DISABLE_OS_PROBER=false/' /etc/default/grub
-elif ! grep -q '^GRUB_DISABLE_OS_PROBER=' /etc/default/grub; then
-    printf '\nGRUB_DISABLE_OS_PROBER=false\n' >> /etc/default/grub
+if [[ "${PROVISION_SECURE_BOOT}" == true ]]; then
+    install -d /boot/EFI/Linux /etc/kernel /boot/loader
+    printf 'root=UUID=%s rw\n' "${ROOT_UUID}" > /etc/kernel/cmdline
+    sed -i \
+        -e 's|^default_image=|#default_image=|' \
+        -e 's|^#default_uki=.*|default_uki="/boot/EFI/Linux/arch-linux.efi"|' \
+        /etc/mkinitcpio.d/linux.preset
+    grep -Fxq 'default_uki="/boot/EFI/Linux/arch-linux.efi"' \
+        /etc/mkinitcpio.d/linux.preset ||
+        {
+            printf 'Error: could not configure the linux UKI preset.\n' >&2
+            exit 1
+        }
+
+    cat > /boot/loader/loader.conf <<'LOADER'
+default arch-linux.efi
+timeout 0
+console-mode max
+editor no
+LOADER
+
+    bootctl install
+    sbctl create-keys
+
+    # Firmware commonly exposes retained factory KEK/db variables as immutable
+    # after deleting PK. Temporarily unlock only those variables for enrollment.
+    shopt -s nullglob
+    retained_vendor_variables=(
+        /sys/firmware/efi/efivars/KEK-*
+        /sys/firmware/efi/efivars/db-*
+    )
+    ((${#retained_vendor_variables[@]} == 0)) ||
+        chattr -i "${retained_vendor_variables[@]}"
+    if ! sbctl enroll-keys --microsoft; then
+        ((${#retained_vendor_variables[@]} == 0)) ||
+            chattr +i "${retained_vendor_variables[@]}" || true
+        printf 'Error: could not enroll the Secure Boot keys.\n' >&2
+        exit 1
+    fi
+
+    protected_secure_boot_variables=(
+        /sys/firmware/efi/efivars/PK-*
+        /sys/firmware/efi/efivars/KEK-*
+        /sys/firmware/efi/efivars/db-*
+    )
+    ((${#protected_secure_boot_variables[@]} == 0)) ||
+        chattr +i "${protected_secure_boot_variables[@]}"
+    shopt -u nullglob
+
+    mkinitcpio -P
+    sbctl sign -s /boot/EFI/systemd/systemd-bootx64.efi
+    sbctl sign -s /boot/EFI/BOOT/BOOTX64.EFI
+    sbctl status
+else
+    grub-install --target=x86_64-efi --efi-directory=/boot --bootloader-id=GRUB
+    if grep -q '^#GRUB_DISABLE_OS_PROBER=' /etc/default/grub; then
+        sed -i 's/^#GRUB_DISABLE_OS_PROBER=.*/GRUB_DISABLE_OS_PROBER=false/' /etc/default/grub
+    elif ! grep -q '^GRUB_DISABLE_OS_PROBER=' /etc/default/grub; then
+        printf '\nGRUB_DISABLE_OS_PROBER=false\n' >> /etc/default/grub
+    fi
+    grub-mkconfig -o /boot/grub/grub.cfg
 fi
-grub-mkconfig -o /boot/grub/grub.cfg
 
 systemctl enable NetworkManager.service
 systemctl enable firewalld.service
 systemctl enable sddm.service
-if [[ "${INSTALL_PROFILE}" == bare-metal ]]; then
-    systemctl enable bluetooth.service
-else
+if [[ "${INSTALL_PROFILE}" == vm ]]; then
     systemctl enable qemu-guest-agent.service
 fi
 
@@ -411,12 +504,15 @@ mkdir -p \
     "${USER_HOME}/.local/bin" \
     "${USER_HOME}/.local/share/keyrings"
 
+# Materialize generated theme pack members before copying into the user tree.
+"${SCRIPT_DIR}/dotfiles/scripts/theme-sync" --all
+
 while IFS= read -r -d '' dotfile_entry; do
     cp -a "${dotfile_entry}" "${USER_HOME}/.config/"
 done < <(
     find "${SCRIPT_DIR}/dotfiles" -mindepth 1 -maxdepth 1 \
-        ! -name firefox-profile ! -name nvim ! -name sddm \
-        ! -name mimeapps.list ! -name zshrc ! -name starship -print0
+        ! -name nvim ! -name sddm ! -name rofi \
+        ! -name mimeapps.list ! -name zshrc ! -name bashrc ! -name starship -print0
 )
 
 ln -sfn "${USER_HOME}/.config/quickshell/costa/scripts/qs-activity" \
@@ -434,15 +530,22 @@ if [[ "${INSTALL_FLAVOR}" == "full" ]]; then
     cp "${SCRIPT_DIR}/dotfiles/starship/starship.toml" \
         "${USER_HOME}/.config/starship.toml"
     cp -a "${SCRIPT_DIR}/dotfiles/nvim" "${USER_HOME}/.config/nvim"
+elif [[ -f "${SCRIPT_DIR}/dotfiles/bashrc" ]]; then
+    log "Configuring Bash and Starship for the light flavor..."
+    cp "${SCRIPT_DIR}/dotfiles/bashrc" "${USER_HOME}/.bashrc"
+    cp "${SCRIPT_DIR}/dotfiles/starship/starship.toml" \
+        "${USER_HOME}/.config/starship.toml"
 fi
 
 # Seed a deterministic Firefox profile so the repository theme is active on
 # first launch. Firefox will add its installation-specific section as needed.
 FIREFOX_ROOT="${USER_HOME}/.config/mozilla/firefox"
 FIREFOX_PROFILE="costa.default-release"
-mkdir -p "${FIREFOX_ROOT}/${FIREFOX_PROFILE}"
-cp -a "${SCRIPT_DIR}/dotfiles/firefox-profile/." \
-    "${FIREFOX_ROOT}/${FIREFOX_PROFILE}/"
+mkdir -p "${FIREFOX_ROOT}/${FIREFOX_PROFILE}/chrome"
+cp -f "${SCRIPT_DIR}/dotfiles/themes/fcosta/firefox/user.js" \
+    "${FIREFOX_ROOT}/${FIREFOX_PROFILE}/user.js"
+cp -a "${SCRIPT_DIR}/dotfiles/themes/fcosta/firefox/chrome/." \
+    "${FIREFOX_ROOT}/${FIREFOX_PROFILE}/chrome/"
 cat > "${FIREFOX_ROOT}/profiles.ini" <<EOF
 [Profile0]
 Name=default-release
@@ -462,7 +565,7 @@ MANIFEST_DIR="${USER_HOME}/.config/costa"
 MANIFEST_FILE="${MANIFEST_DIR}/managed-files"
 mkdir -p "${MANIFEST_DIR}"
 : > "${MANIFEST_FILE}"
-MANAGED_COMPONENTS=(dunst hypr kitty packages quickshell rofi scripts systemd themes)
+MANAGED_COMPONENTS=(hypr kitty packages paru quickshell scripts systemd theme-templates themes)
 if [[ "${INSTALL_FLAVOR}" == "full" ]]; then
     MANAGED_COMPONENTS+=(nvim)
 fi
@@ -474,12 +577,14 @@ for component in "${MANAGED_COMPONENTS[@]}"; do
         printf 'CONFIG\t%s/%s\n' "${component}" "${relative}" >> "${MANIFEST_FILE}"
     done < <(find "${source_root}" \( -type f -o -type l \) -print0)
 done
+printf 'CONFIG\tmozilla/firefox/%s/user.js\n' "${FIREFOX_PROFILE}" >> "${MANIFEST_FILE}"
 while IFS= read -r -d '' source; do
-    relative="${source#"${SCRIPT_DIR}/dotfiles/firefox-profile/"}"
-    printf 'CONFIG\tmozilla/firefox/%s/%s\n' \
+    relative="${source#"${SCRIPT_DIR}/dotfiles/themes/fcosta/firefox/chrome/"}"
+    printf 'CONFIG\tmozilla/firefox/%s/chrome/%s\n' \
         "${FIREFOX_PROFILE}" "${relative}" >> "${MANIFEST_FILE}"
 done < <(
-    find "${SCRIPT_DIR}/dotfiles/firefox-profile" \( -type f -o -type l \) -print0
+    find "${SCRIPT_DIR}/dotfiles/themes/fcosta/firefox/chrome" \
+        \( -type f -o -type l \) -print0
 )
 printf 'CONFIG\tmimeapps.list\n' >> "${MANIFEST_FILE}"
 printf '%s\n' "${INSTALL_FLAVOR}" > "${MANIFEST_DIR}/install-flavor"
@@ -556,28 +661,12 @@ runuser -u "${INSTALL_USERNAME}" -- env \
     XDG_CONFIG_HOME="${USER_HOME}/.config" \
     xdg-settings set default-web-browser firefox.desktop || true
 
-# theme-select cannot update SDDM as the desktop user; sync colors as root.
-if [[ -f "${USER_HOME}/.config/themes/fcosta/colors.css" ]]; then
-    accent="$(sed -n 's/^@define-color soft-blue #\([A-Fa-f0-9]\{6\}\).*/\1/p' \
-        "${USER_HOME}/.config/themes/fcosta/colors.css" | head -n1)"
-    background="$(sed -n 's/^@define-color background #\([A-Fa-f0-9]\{6\}\).*/\1/p' \
-        "${USER_HOME}/.config/themes/fcosta/colors.css" | head -n1)"
-    foreground="$(sed -n 's/^@define-color foreground #\([A-Fa-f0-9]\{6\}\).*/\1/p' \
-        "${USER_HOME}/.config/themes/fcosta/colors.css" | head -n1)"
-    foreground_dim="$(sed -n 's/^@define-color foreground-dim #\([A-Fa-f0-9]\{6\}\).*/\1/p' \
-        "${USER_HOME}/.config/themes/fcosta/colors.css" | head -n1)"
-    cp "${USER_HOME}/.config/hypr/current_wallpaper.png" \
+# theme-select cannot update SDDM as the desktop user; sync login greeter colors as root.
+if [[ -f "${USER_HOME}/.config/themes/fcosta/sddm-theme.conf" ]]; then
+    cp "${USER_HOME}/.config/themes/fcosta/sddm-theme.conf" \
+        /usr/share/sddm/themes/costa/theme.conf
+    cp "${USER_HOME}/.config/hypr/current_wallpaper" \
         /usr/share/sddm/themes/costa/background.png
-    cat > /usr/share/sddm/themes/costa/theme.conf <<SDDMTHEME
-[General]
-background=background.png
-title=Welcome
-accent=#${accent:-719cd6}
-backgroundFill=#${background:-192330}
-foreground=#${foreground:-cdcecf}
-foregroundDim=#${foreground_dim:-738091}
-fontFamily=JetBrainsMono Nerd Font
-SDDMTHEME
 fi
 CHROOT
 
@@ -586,3 +675,7 @@ printf '\n%b%s%b\n' "${CYAN}" \
 printf '%bInstallation complete. The target filesystems will now be unmounted.%b\n' \
     "${GREEN}" "${NC}"
 printf '%bReboot after removing the installation media.%b\n' "${CYAN}" "${NC}"
+if [[ "${PROVISION_SECURE_BOOT}" == true ]]; then
+    printf '%bAfter the first successful boot, enable Secure Boot in firmware Custom mode without restoring factory keys.%b\n' \
+        "${YELLOW}" "${NC}"
+fi

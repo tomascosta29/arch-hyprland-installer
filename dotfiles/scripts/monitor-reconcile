@@ -5,11 +5,18 @@ set -Eeuo pipefail
 readonly SOCKET="${XDG_RUNTIME_DIR}/hypr/${HYPRLAND_INSTANCE_SIGNATURE}/.socket2.sock"
 
 reconcile() {
-    local active
-    active="$(hyprctl -j monitors 2>/dev/null | jq 'length' 2>/dev/null || printf '0')"
-    if [[ "${active}" == 0 ]]; then
-        hyprctl keyword monitor ',preferred,auto,1' >/dev/null 2>&1 || true
-    fi
+    local active attempt
+
+    # A config reload can briefly report no active outputs. Give it time to
+    # settle before recovering, then reapply the selected monitor profile.
+    # A generic "preferred" rule picks 59.95 Hz for HDMI-A-1.
+    for attempt in {1..5}; do
+        active="$(hyprctl -j monitors 2>/dev/null | jq -r 'length' 2>/dev/null || true)"
+        [[ "${active}" =~ ^[0-9]+$ ]] && ((active > 0)) && return 0
+        sleep 0.5
+    done
+
+    hyprctl reload >/dev/null 2>&1 || true
 }
 
 [[ -S "${SOCKET}" ]] || exit 0

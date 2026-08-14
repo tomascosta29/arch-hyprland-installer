@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Capture a screenshot with grim / slurp (same stack as costa-utils blinker).
+
+set -Eeuo pipefail
+
+readonly SCREENSHOT_DIR="${HOME}/Pictures/Screenshots"
+
+die() {
+    printf 'Error: %s\n' "$1" >&2
+    exit 1
+}
+
+usage() {
+    cat <<'EOF'
+Usage: screenshot [window|region|output]
+
+Modes:
+  window   Capture the focused window (default for Print)
+  region   Capture a selected area (default for bar / Super+Print)
+  output   Capture the active monitor
+EOF
+}
+
+if (($# > 1)); then
+    usage >&2
+    exit 1
+fi
+
+command -v grim >/dev/null 2>&1 || die "grim is required for screenshots."
+command -v slurp >/dev/null 2>&1 || die "slurp is required for region capture."
+command -v hyprctl >/dev/null 2>&1 || die "hyprctl is required for window/output capture."
+command -v jq >/dev/null 2>&1 || die "jq is required for window/output capture."
+
+mkdir -p "${SCREENSHOT_DIR}"
+
+MODE="${1:-region}"
+case "${MODE}" in
+    window | region | output) ;;
+    -h | --help)
+        usage
+        exit 0
+        ;;
+    *)
+        die "Unknown mode '${MODE}'. Use window, region, or output."
+        ;;
+esac
+
+stamp="$(date +%Y%m%d_%H%M%S)"
+outfile="${SCREENSHOT_DIR}/Screenshot_${stamp}.png"
+
+case "${MODE}" in
+    region)
+        geometry="$(slurp)" || exit 1
+        [[ -n "${geometry}" ]] || exit 1
+        grim -g "${geometry}" "${outfile}"
+        ;;
+    window)
+        geometry="$(
+            hyprctl -j activewindow |
+                jq -r '"\(.at[0]),\(.at[1]) \(.size[0])x\(.size[1])"'
+        )"
+        [[ "${geometry}" =~ ^-?[0-9]+,-?[0-9]+[[:space:]][0-9]+x[0-9]+$ ]] ||
+            die "No active window geometry."
+        grim -g "${geometry}" "${outfile}"
+        ;;
+    output)
+        geometry="$(
+            hyprctl -j activeworkspace |
+                jq -r --argjson monitors "$(hyprctl -j monitors)" '
+                    .monitor as $name
+                    | ($monitors[] | select(.name == $name)
+                       | "\(.x),\(.y) \(.width)x\(.height)")
+                '
+        )"
+        [[ -n "${geometry}" ]] || die "No active monitor geometry."
+        grim -g "${geometry}" "${outfile}"
+        ;;
+esac
+
+if command -v wl-copy >/dev/null 2>&1; then
+    wl-copy --type image/png <"${outfile}" || true
+fi
+if command -v notify-send >/dev/null 2>&1 &&
+    [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
+    notify-send -i "${outfile}" "Screenshot" "Saved to ${outfile}" || true
+fi
+
+printf '%s\n' "${outfile}"

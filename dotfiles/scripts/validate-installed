@@ -61,7 +61,6 @@ case "${PROFILE}" in
         check "SPICE guest package" pacman -Q spice-vdagent
         ;;
     bare-metal)
-        check "Bluetooth package" pacman -Q bluez
         check "firmware update package" pacman -Q fwupd
         check "SMART tools package" pacman -Q smartmontools
         check "NVMe tools package" pacman -Q nvme-cli
@@ -72,9 +71,7 @@ esac
 for unit in NetworkManager.service firewalld.service sddm.service; do
     check "${unit} enabled" systemctl is-enabled "${unit}"
 done
-if [[ "${PROFILE}" == bare-metal ]]; then
-    check "bluetooth.service enabled" systemctl is-enabled bluetooth.service
-else
+if [[ "${PROFILE}" == vm ]]; then
     check "qemu-guest-agent enabled" systemctl is-enabled qemu-guest-agent.service
 fi
 check "zram configuration" test -f /etc/systemd/zram-generator.conf
@@ -94,6 +91,8 @@ check "GTK prefer-dark settings" \
     grep -Fq 'gtk-application-prefer-dark-theme=1' "${CONFIG_DIR}/gtk-4.0/settings.ini"
 check "Quickshell profile state" grep -Fxq "${PROFILE}" "${CONFIG_DIR}/costa/install-profile"
 check "Quickshell profile file" test -f "${CONFIG_DIR}/quickshell/costa/profile.json"
+check "Starship theme" test -f "${CONFIG_DIR}/starship.toml"
+check "Qt6ct palette" test -f "${CONFIG_DIR}/qt6ct/colors/costa.conf"
 
 if [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]] && command -v gsettings >/dev/null 2>&1; then
     check "GNOME color-scheme prefer-dark" \
@@ -116,8 +115,21 @@ import sys
 qs_root = Path(sys.argv[1])
 for name in ("profile.json", "profile-bare-metal.json", "profile-vm.json", "user.json"):
     json.loads((qs_root / name).read_text(encoding="utf-8"))
-for required in ("shell.qml", "Bar.qml", "Colors.qml", "Profile.qml", "colors.css"):
-    if not (qs_root / required).is_file():
+for required in (
+    "shell.qml",
+    "Bar.qml",
+    "Colors.qml",
+    "Profile.qml",
+    "colors.css",
+    "SettingsPopup.qml",
+    "SettingsBus.qml",
+    "PowerPopup.qml",
+    "TelemetryPopup.qml",
+    "CalendarPopup.qml",
+    "scripts/telemetry",
+):
+    path = qs_root / required
+    if not path.is_file() and not path.is_symlink():
         raise SystemExit(f"missing {required}")
 palette = (qs_root / "colors.css").read_text(encoding="utf-8")
 if "@define-color background" not in palette:
