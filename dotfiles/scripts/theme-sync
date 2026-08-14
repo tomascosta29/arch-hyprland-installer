@@ -1,0 +1,284 @@
+#!/usr/bin/env bash
+# Generate per-app theme files from each pack's canonical colors.css palette.
+
+set -Eeuo pipefail
+
+readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly CONFIG_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}"
+
+themes_dir=""
+templates_dir=""
+repo_root=""
+if [[ -d "${SCRIPT_DIR}/../theme-templates" ]]; then
+    if [[ -f "$(cd "${SCRIPT_DIR}/../.." && pwd)/install.sh" ]]; then
+        repo_root="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+        themes_dir="${repo_root}/dotfiles/themes"
+        templates_dir="${repo_root}/dotfiles/theme-templates"
+    else
+        themes_dir="$(cd "${SCRIPT_DIR}/../themes" && pwd)"
+        templates_dir="$(cd "${SCRIPT_DIR}/../theme-templates" && pwd)"
+    fi
+else
+    themes_dir="${CONFIG_DIR}/themes"
+    templates_dir="${CONFIG_DIR}/theme-templates"
+fi
+readonly THEMES_DIR="${themes_dir}"
+readonly TEMPLATES_DIR="${templates_dir}"
+readonly REPO_ROOT="${repo_root}"
+
+readonly REQUIRED_PALETTE=(
+    background background-alt1 background-alt2 background-alt3 background-alt4
+    foreground foreground-dim
+    soft-blue soft-cyan soft-green soft-yellow soft-peach soft-lavender soft-red soft-grey
+)
+
+declare -A COLOR=()
+declare -A TEMPLATE_VARS=()
+
+die() {
+    printf 'Error: %s\n' "$1" >&2
+    exit 1
+}
+
+usage() {
+    cat <<'EOF'
+Usage: theme-sync [theme-name | --all]
+
+Regenerate derived theme files from each pack's colors.css using shared templates.
+Edit colors.css only, then run theme-sync and theme-select (or deploy).
+
+Examples:
+  theme-sync fcosta
+  theme-sync --all
+EOF
+}
+
+hex_lower() {
+    printf '%s' "${1,,}"
+}
+
+hex_upper() {
+    printf '%s' "${1^^}"
+}
+
+rgb_stripped() {
+    local value="${1#\#}"
+    printf '%s' "${value,,}"
+}
+
+color_ref() {
+    local key=${1//-/_}
+    local fallback_key=${2:-}
+
+    if [[ -n "${COLOR[$key]:-}" ]]; then
+        printf '%s' "${COLOR[$key]}"
+        return 0
+    fi
+    if [[ -n "${fallback_key}" ]]; then
+        color_ref "${fallback_key}"
+        return 0
+    fi
+    die "Palette is missing '@define-color ${1}' in colors.css"
+}
+
+load_palette() {
+    local colors_file=$1
+    local line name hex key
+
+    COLOR=()
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+        line="${line%%//*}"
+        [[ "${line}" =~ ^[[:space:]]*@define-color[[:space:]]+([A-Za-z0-9._-]+)[[:space:]]+#([A-Fa-f0-9]{6})[[:space:]]*\; ]] || continue
+        name="${BASH_REMATCH[1]}"
+        hex="$(hex_lower "#${BASH_REMATCH[2]}")"
+        key="${name//-/_}"
+        COLOR[$key]="${hex}"
+    done <"${colors_file}"
+}
+
+validate_palette() {
+    local variable key
+
+    for variable in "${REQUIRED_PALETTE[@]}"; do
+        key="${variable//-/_}"
+        [[ -n "${COLOR[$key]:-}" ]] ||
+            die "Palette is missing '@define-color ${variable}' in colors.css"
+    done
+}
+
+build_template_vars() {
+    local key hex stripped upper_key
+
+    TEMPLATE_VARS=()
+
+    for key in "${!COLOR[@]}"; do
+        hex="${COLOR[$key]}"
+        stripped="$(rgb_stripped "${hex}")"
+        upper_key="${key^^}"
+
+        TEMPLATE_VARS["${key}"]="${hex}"
+        TEMPLATE_VARS["${key}_rgb"]="${stripped}"
+        TEMPLATE_VARS["${upper_key}"]="$(hex_upper "${hex}")"
+    done
+
+  # Derived aliases with sensible fallbacks.
+    TEMPLATE_VARS[soft_blue_bright]="$(color_ref soft-blue-bright soft-blue)"
+    TEMPLATE_VARS[soft_blue_bright_rgb]="$(rgb_stripped "${TEMPLATE_VARS[soft_blue_bright]}")"
+    TEMPLATE_VARS[SOFT_BLUE_BRIGHT]="$(hex_upper "${TEMPLATE_VARS[soft_blue_bright]}")"
+
+    TEMPLATE_VARS[background_deep]="$(color_ref background-deep background)"
+    TEMPLATE_VARS[background_deep_rgb]="$(rgb_stripped "${TEMPLATE_VARS[background_deep]}")"
+
+    if [[ -n "${COLOR[soft_blue_bright]:-}" ]]; then
+        TEMPLATE_VARS[border_accent_2_rgb]="$(rgb_stripped "${COLOR[soft_blue_bright]}")"
+    elif [[ -n "${COLOR[soft_lavender]:-}" ]]; then
+        TEMPLATE_VARS[border_accent_2_rgb]="$(rgb_stripped "${COLOR[soft_lavender]}")"
+    else
+        TEMPLATE_VARS[border_accent_2_rgb]="$(rgb_stripped "$(color_ref soft-blue)")"
+    fi
+
+    if [[ -n "${COLOR[pink]:-}" ]]; then
+        TEMPLATE_VARS[kitty_cursor]="${COLOR[pink]}"
+    elif [[ -n "${COLOR[soft_lavender]:-}" ]]; then
+        TEMPLATE_VARS[kitty_cursor]="${COLOR[soft_lavender]}"
+    else
+        TEMPLATE_VARS[kitty_cursor]="$(color_ref soft-blue)"
+    fi
+}
+
+# shellcheck source=lib/atomic.sh
+source "${SCRIPT_DIR}/lib/atomic.sh"
+
+apply_template() {
+    local template=$1 destination=$2
+    local content key value
+
+    [[ -f "${template}" ]] || die "Missing template '${template}'"
+
+    content="$(<"${template}")"
+
+    for key in "${!TEMPLATE_VARS[@]}"; do
+        value="${TEMPLATE_VARS[$key]}"
+        content="${content//\{\{ ${key} \}\}/${value}}"
+        content="${content//\{\{${key}\}\}/${value}}"
+    done
+
+    if grep -Eq '\{\{[[:space:]]*[A-Za-z0-9_]+[[:space:]]*\}\}' <<<"${content}"; then
+        die "Unresolved template placeholders remain in '${destination}'"
+    fi
+
+    atomic_write "${destination}" "${content}"
+}
+
+sync_theme() {
+    local theme=$1
+    local theme_dir="${THEMES_DIR}/${theme}"
+    local colors_file="${theme_dir}/colors.css"
+
+    [[ -d "${theme_dir}" ]] || die "Theme '${theme}' does not exist under '${THEMES_DIR}'"
+    [[ -f "${colors_file}" ]] || die "Theme '${theme}' is missing colors.css"
+
+    load_palette "${colors_file}"
+    validate_palette
+    build_template_vars
+
+    mkdir -p "${theme_dir}/gtk-4.0" "${theme_dir}/firefox/chrome"
+
+    apply_template "${TEMPLATES_DIR}/colors.lua.tpl" "${theme_dir}/colors.lua"
+    apply_template "${TEMPLATES_DIR}/dunstrc.tpl" "${theme_dir}/dunstrc"
+    apply_template "${TEMPLATES_DIR}/lock.conf.tpl" "${theme_dir}/lock.conf"
+    apply_template "${TEMPLATES_DIR}/kitty-theme.conf.tpl" "${theme_dir}/kitty-theme.conf"
+    apply_template "${TEMPLATES_DIR}/gtk-4.0/gtk.css.tpl" "${theme_dir}/gtk-4.0/gtk.css"
+    apply_template "${TEMPLATES_DIR}/sddm-theme.conf.tpl" "${theme_dir}/sddm-theme.conf"
+    apply_template "${TEMPLATES_DIR}/firefox/chrome/userChrome.css.tpl" \
+        "${theme_dir}/firefox/chrome/userChrome.css"
+    apply_template "${TEMPLATES_DIR}/firefox/chrome/userContent.css.tpl" \
+        "${theme_dir}/firefox/chrome/userContent.css"
+    apply_template "${TEMPLATES_DIR}/firefox/user.js.tpl" \
+        "${theme_dir}/firefox/user.js"
+    apply_template "${TEMPLATES_DIR}/starship.toml.tpl" \
+        "${theme_dir}/starship.toml"
+    apply_template "${TEMPLATES_DIR}/qt6ct-colors.conf.tpl" \
+        "${theme_dir}/qt6ct-colors.conf"
+
+    ensure_generated_wallpaper "${theme_dir}"
+
+    if [[ -n "${REPO_ROOT}" && "${theme}" == "fcosta" ]]; then
+        apply_template "${TEMPLATES_DIR}/sddm-theme.conf.tpl" \
+            "${REPO_ROOT}/dotfiles/sddm/costa/theme.conf"
+        # Keep the repository Quickshell fallback colors as a symlink to the
+        # canonical fcosta palette so checked-in state cannot drift.
+        destination="${REPO_ROOT}/dotfiles/quickshell/costa/colors.css"
+        expected_target="../../themes/fcosta/colors.css"
+        if [[ -L "${destination}" ]] &&
+            [[ "$(readlink "${destination}")" == "${expected_target}" ]]; then
+            :
+        else
+            rm -f "${destination}"
+            ln -s "${expected_target}" "${destination}"
+        fi
+        # Keep the checked-in Starship baseline aligned with the default theme.
+        apply_template "${TEMPLATES_DIR}/starship.toml.tpl" \
+            "${REPO_ROOT}/dotfiles/starship/starship.toml"
+    fi
+
+    printf 'Synced theme: %s\n' "${theme}"
+}
+
+ensure_generated_wallpaper() {
+    local theme_dir=$1
+    local wallpaper="${theme_dir}/wallpaper.png"
+    local custom_marker="${theme_dir}/.wallpaper-custom"
+    local marker="${theme_dir}/.wallpaper-generated"
+    local hex generator
+    local width=1920
+    local height=1080
+
+    # Opt-in custom artwork: keep hand-authored wallpaper.png/jpg when marked.
+    if [[ -f "${custom_marker}" ]]; then
+        if [[ -f "${wallpaper}" || -f "${theme_dir}/wallpaper.jpg" ]]; then
+            return 0
+        fi
+        die "Theme '${theme_dir}' has .wallpaper-custom but no wallpaper.png/jpg"
+    fi
+
+    hex="$(rgb_stripped "$(color_ref background)")"
+    generator="${SCRIPT_DIR}/lib/solid-wallpaper.py"
+    [[ -f "${generator}" ]] || die "Missing wallpaper generator '${generator}'"
+
+    python3 "${generator}" "${wallpaper}.tmp" "${hex}" "${width}" "${height}" ||
+        die "Failed to generate solid wallpaper for '${theme_dir}'"
+    mv -f "${wallpaper}.tmp" "${wallpaper}"
+    rm -f "${theme_dir}/wallpaper.jpg"
+    atomic_write "${marker}" "solid ${hex} ${width}x${height}"
+}
+
+if (($# != 1)); then
+    usage >&2
+    exit 1
+fi
+
+[[ -d "${TEMPLATES_DIR}" ]] ||
+    die "Templates directory '${TEMPLATES_DIR}' does not exist."
+
+case "$1" in
+    -h | --help | help)
+        usage
+        exit 0
+        ;;
+    --all)
+        status=0
+        while IFS= read -r theme; do
+            [[ -n "${theme}" ]] || continue
+            if ! sync_theme "${theme}"; then
+                status=1
+            fi
+        done < <(find "${THEMES_DIR}" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | LC_ALL=C sort)
+        exit "${status}"
+        ;;
+    *)
+        [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]] ||
+            die "Theme name contains unsupported characters."
+        sync_theme "$1"
+        ;;
+esac

@@ -3,6 +3,7 @@
 
 set -Eeuo pipefail
 
+readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly CONFIG_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}"
 readonly THEMES_DIR="${CONFIG_DIR}/themes"
 readonly THEME_STATE_DIR="${CONFIG_DIR}/costa"
@@ -15,9 +16,20 @@ readonly REQUIRED_FILES=(
     gtk-4.0/gtk.css
     kitty-theme.conf
     lock.conf
-    rofi-theme.rasi
-    wallpaper.png
 )
+
+theme_wallpaper() {
+    local theme_dir=$1
+    if [[ -f "${theme_dir}/wallpaper.png" ]]; then
+        printf '%s\n' "${theme_dir}/wallpaper.png"
+        return 0
+    fi
+    if [[ -f "${theme_dir}/wallpaper.jpg" ]]; then
+        printf '%s\n' "${theme_dir}/wallpaper.jpg"
+        return 0
+    fi
+    return 1
+}
 
 die() {
     printf 'Error: %s\n' "$1" >&2
@@ -29,27 +41,42 @@ choose_theme() {
 
     [[ -d "${THEMES_DIR}" ]] ||
         die "Themes directory '${THEMES_DIR}' does not exist."
-    command -v rofi >/dev/null 2>&1 ||
-        die "Rofi is required for interactive theme selection."
 
-    selection="$(
-        find "${THEMES_DIR}" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' |
-            LC_ALL=C sort |
-            rofi -dmenu -i -p "󰔎 Select Theme"
-    )"
-    [[ -n "${selection}" ]] || exit 0
-    printf '%s\n' "${selection}"
+    if command -v costa-utils >/dev/null 2>&1; then
+        exec costa-utils --theme-menu
+    fi
+
+    mapfile -t themes < <(
+        find "${THEMES_DIR}" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | LC_ALL=C sort
+    )
+    ((${#themes[@]} > 0)) || die "No theme packs found under '${THEMES_DIR}'."
+
+    printf 'Available themes:\n' >&2
+    local index
+    for index in "${!themes[@]}"; do
+        printf '  %d) %s\n' "$((index + 1))" "${themes[$index]}" >&2
+    done
+    printf 'Select theme [1-%d]: ' "${#themes[@]}" >&2
+    read -r selection
+    [[ "${selection}" =~ ^[0-9]+$ ]] || exit 0
+    ((selection >= 1 && selection <= ${#themes[@]})) || exit 0
+    printf '%s\n' "${themes[$((selection - 1))]}"
 }
 
-atomic_symlink() {
-    local target=$1 destination=$2 destination_dir temp_link
+# shellcheck source=lib/atomic.sh
+source "${SCRIPT_DIR}/lib/atomic.sh"
+# shellcheck source=lib/firefox.sh
+source "${SCRIPT_DIR}/lib/firefox.sh"
 
-    destination_dir="$(dirname "${destination}")"
-    mkdir -p "${destination_dir}"
-    temp_link="${destination_dir}/.$(basename "${destination}").theme.$$"
-    rm -f "${temp_link}"
-    ln -s "${target}" "${temp_link}"
-    mv -Tf "${temp_link}" "${destination}"
+resolve_path() {
+    local path=$1
+    readlink -f "${path}" 2>/dev/null || printf '%s\n' "${path}"
+}
+
+symlink_target() {
+    local path=$1
+    [[ -L "${path}" ]] || return 1
+    readlink "${path}"
 }
 
 validate_theme() {
@@ -84,18 +111,16 @@ validate_theme() {
 }
 
 write_gtk_settings() {
-    local settings_dir settings_file settings_temp
+    local settings_dir expected
 
-    for settings_dir in "${CONFIG_DIR}/gtk-3.0" "${CONFIG_DIR}/gtk-4.0"; do
-        mkdir -p "${settings_dir}"
-        settings_file="${settings_dir}/settings.ini"
-        settings_temp="${settings_dir}/.settings.ini.theme.$$"
-        cat > "${settings_temp}" <<'EOF'
+    expected="$(cat <<'EOF'
 [Settings]
 gtk-application-prefer-dark-theme=1
 EOF
-        chmod 0644 "${settings_temp}"
-        mv -f "${settings_temp}" "${settings_file}"
+)"
+
+    for settings_dir in "${CONFIG_DIR}/gtk-3.0" "${CONFIG_DIR}/gtk-4.0"; do
+        atomic_write "${settings_dir}/settings.ini" "${expected}"
     done
 }
 
@@ -105,7 +130,231 @@ apply_gtk_color_scheme() {
         [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
         gsettings set org.gnome.desktop.interface color-scheme prefer-dark \
             >/dev/null 2>&1 || true
+        gsettings set org.gnome.desktop.interface icon-theme Papirus-Dark \
+            >/dev/null 2>&1 || true
+        gsettings set org.gnome.desktop.interface cursor-theme Adwaita \
+            >/dev/null 2>&1 || true
     fi
+}
+
+write_starship_theme() {
+    local source="${TARGET_THEME}/starship.toml"
+    [[ -f "${source}" ]] || return 0
+    atomic_copy "${source}" "${CONFIG_DIR}/starship.toml"
+}
+
+write_qt_theme() {
+    local colors_source="${TARGET_THEME}/qt6ct-colors.conf"
+    local qt_dir="${CONFIG_DIR}/qt6ct"
+    local conf
+
+    [[ -f "${colors_source}" ]] || return 0
+    mkdir -p "${qt_dir}/colors"
+    atomic_copy "${colors_source}" "${qt_dir}/colors/costa.conf"
+    conf="$(cat <<EOF
+[Appearance]
+color_scheme_path=${qt_dir}/colors/costa.conf
+custom_palette=true
+icon_theme=Papirus-Dark
+standard_dialogs=default
+style=Fusion
+
+[Fonts]
+fixed="JetBrainsMono Nerd Font,10,-1,5,50,0,0,0,0,0"
+general="JetBrainsMono Nerd Font,10,-1,5,50,0,0,0,0,0"
+
+[Interface]
+activate_item_on_single_click=1
+buttonbox_layout=0
+cursor_flash_time=1000
+dialog_buttons_have_icons=1
+double_click_interval=400
+gui_effects=@Invalid()
+keyboard_scheme=2
+menus_have_icons=true
+show_shortcuts_in_context_menus=true
+stylesheets=@Invalid()
+toolbutton_style=4
+underline_shortcut=1
+wheel_scroll_lines=3
+EOF
+)"
+    atomic_write "${qt_dir}/qt6ct.conf" "${conf}"
+}
+
+deploy_firefox_theme() {
+    local firefox_root profile_relative profile_dir theme_firefox="${TARGET_THEME}/firefox"
+    local chrome_file
+
+    for firefox_root in \
+        "${CONFIG_DIR}/mozilla/firefox" "${HOME}/.mozilla/firefox"; do
+        profile_relative="$(resolve_firefox_profile "${firefox_root}" || true)"
+        [[ -n "${profile_relative}" ]] || continue
+        profile_dir="${firefox_root}/${profile_relative}"
+        mkdir -p "${profile_dir}/chrome"
+        if [[ -f "${theme_firefox}/user.js" ]]; then
+            if [[ ! -f "${profile_dir}/user.js" ]] ||
+                ! cmp -s "${theme_firefox}/user.js" "${profile_dir}/user.js"; then
+                cp -f "${theme_firefox}/user.js" "${profile_dir}/user.js"
+            fi
+        fi
+        if [[ -d "${TARGET_THEME}/firefox/chrome" ]]; then
+            for chrome_file in userChrome.css userContent.css; do
+                if [[ ! -f "${TARGET_THEME}/firefox/chrome/${chrome_file}" ]]; then
+                    continue
+                fi
+                if [[ -f "${profile_dir}/chrome/${chrome_file}" ]] &&
+                    cmp -s "${TARGET_THEME}/firefox/chrome/${chrome_file}" \
+                        "${profile_dir}/chrome/${chrome_file}"; then
+                    continue
+                fi
+                cp -f "${TARGET_THEME}/firefox/chrome/${chrome_file}" \
+                    "${profile_dir}/chrome/${chrome_file}"
+            done
+            # Drop chrome files from a prior theme that this pack does not ship.
+            for chrome_file in userChrome.css userContent.css; do
+                if [[ ! -f "${TARGET_THEME}/firefox/chrome/${chrome_file}" ]] &&
+                    [[ -f "${profile_dir}/chrome/${chrome_file}" ]]; then
+                    rm -f "${profile_dir}/chrome/${chrome_file}"
+                fi
+            done
+        fi
+        return 0
+    done
+}
+
+readonly CURRENT_THEME_LINK="${THEME_STATE_DIR}/current-theme"
+readonly CURRENT_THEME_NAME_FILE="${THEME_STATE_DIR}/current-theme.name"
+
+ensure_consumer_symlinks() {
+    local current_base="${CURRENT_THEME_LINK}"
+    local wallpaper_name
+
+    atomic_symlink "${current_base}/colors.lua" "${CONFIG_DIR}/hypr/current_colors.lua"
+    atomic_symlink "${current_base}/lock.conf" "${CONFIG_DIR}/hypr/current_lock.conf"
+    atomic_symlink "${current_base}/colors.css" "${CONFIG_DIR}/quickshell/costa/colors.css"
+    atomic_symlink "${current_base}/kitty-theme.conf" "${CONFIG_DIR}/kitty/kitty-theme.conf"
+    atomic_symlink "${current_base}/dunstrc" "${CONFIG_DIR}/dunst/dunstrc"
+    atomic_symlink "${current_base}/gtk-4.0/gtk.css" "${CONFIG_DIR}/gtk-4.0/gtk.css"
+    if [[ -f "${current_base}/wallpaper.png" ]]; then
+        wallpaper_name="wallpaper.png"
+    elif [[ -f "${current_base}/wallpaper.jpg" ]]; then
+        wallpaper_name="wallpaper.jpg"
+    else
+        die "Active theme is missing wallpaper.png or wallpaper.jpg."
+    fi
+    # Extensionless consumer name so PNG and JPEG packs share one stable path.
+    atomic_symlink "${current_base}/${wallpaper_name}" "${CONFIG_DIR}/hypr/current_wallpaper"
+}
+
+consumer_symlinks_match() {
+    local current_base="${CURRENT_THEME_LINK}"
+    local wallpaper_name
+
+    if [[ -f "${current_base}/wallpaper.png" ]]; then
+        wallpaper_name="wallpaper.png"
+    elif [[ -f "${current_base}/wallpaper.jpg" ]]; then
+        wallpaper_name="wallpaper.jpg"
+    else
+        return 1
+    fi
+
+    [[ "$(symlink_target "${CONFIG_DIR}/hypr/current_colors.lua")" == "${current_base}/colors.lua" ]] &&
+        [[ "$(symlink_target "${CONFIG_DIR}/hypr/current_lock.conf")" == "${current_base}/lock.conf" ]] &&
+        [[ "$(symlink_target "${CONFIG_DIR}/quickshell/costa/colors.css")" == "${current_base}/colors.css" ]] &&
+        [[ "$(symlink_target "${CONFIG_DIR}/kitty/kitty-theme.conf")" == "${current_base}/kitty-theme.conf" ]] &&
+        [[ "$(symlink_target "${CONFIG_DIR}/dunst/dunstrc")" == "${current_base}/dunstrc" ]] &&
+        [[ "$(symlink_target "${CONFIG_DIR}/gtk-4.0/gtk.css")" == "${current_base}/gtk-4.0/gtk.css" ]] &&
+        [[ "$(symlink_target "${CONFIG_DIR}/hypr/current_wallpaper")" == "${current_base}/${wallpaper_name}" ]]
+}
+
+hyprpaper_conf_matches() {
+    local hyprpaper_file="${CONFIG_DIR}/hypr/hyprpaper.conf"
+
+    [[ -f "${hyprpaper_file}" ]] &&
+        cmp -s <(expected_hyprpaper_conf) "${hyprpaper_file}"
+}
+
+expected_hyprpaper_conf() {
+    cat <<HYPROBER
+wallpaper {
+    monitor =
+    path = ${CONFIG_DIR}/hypr/current_wallpaper
+    fit_mode = cover
+}
+splash = false
+HYPROBER
+}
+
+write_hyprpaper_conf() {
+    if hyprpaper_conf_matches; then
+        return 0
+    fi
+    atomic_write "${CONFIG_DIR}/hypr/hyprpaper.conf" "$(expected_hyprpaper_conf)"
+}
+
+firefox_theme_matches() {
+    local firefox_root profile_relative profile_dir chrome_file theme_firefox="${TARGET_THEME}/firefox"
+
+    for firefox_root in \
+        "${CONFIG_DIR}/mozilla/firefox" "${HOME}/.mozilla/firefox"; do
+        profile_relative="$(resolve_firefox_profile "${firefox_root}" || true)"
+        [[ -n "${profile_relative}" ]] || continue
+        profile_dir="${firefox_root}/${profile_relative}"
+        if [[ -f "${theme_firefox}/user.js" ]]; then
+            [[ -f "${profile_dir}/user.js" ]] &&
+                cmp -s "${theme_firefox}/user.js" "${profile_dir}/user.js" || return 1
+        fi
+        if [[ -d "${TARGET_THEME}/firefox/chrome" ]]; then
+            for chrome_file in userChrome.css userContent.css; do
+                if [[ -f "${TARGET_THEME}/firefox/chrome/${chrome_file}" ]]; then
+                    [[ -f "${profile_dir}/chrome/${chrome_file}" ]] &&
+                        cmp -s "${TARGET_THEME}/firefox/chrome/${chrome_file}" \
+                            "${profile_dir}/chrome/${chrome_file}" || return 1
+                elif [[ -f "${profile_dir}/chrome/${chrome_file}" ]]; then
+                    return 1
+                fi
+            done
+        fi
+        return 0
+    done
+    return 0
+}
+
+gtk_settings_match() {
+    local settings_dir settings_file expected
+
+    expected="$(cat <<'EOF'
+[Settings]
+gtk-application-prefer-dark-theme=1
+EOF
+)"
+
+    for settings_dir in "${CONFIG_DIR}/gtk-3.0" "${CONFIG_DIR}/gtk-4.0"; do
+        settings_file="${settings_dir}/settings.ini"
+        [[ -f "${settings_file}" ]] &&
+            cmp -s <(printf '%s\n' "${expected}") "${settings_file}" || return 1
+    done
+    return 0
+}
+
+theme_state_is_current() {
+    [[ -L "${CURRENT_THEME_LINK}" ]] &&
+        [[ "$(resolve_path "${CURRENT_THEME_LINK}")" == "$(resolve_path "${TARGET_THEME}")" ]] &&
+        [[ -f "${CURRENT_THEME_NAME_FILE}" ]] &&
+        [[ "$(<"${CURRENT_THEME_NAME_FILE}")" == "${THEME}" ]] &&
+        consumer_symlinks_match &&
+        gtk_settings_match &&
+        hyprpaper_conf_matches &&
+        firefox_theme_matches
+}
+
+record_theme_name() {
+    if [[ -f "${CURRENT_THEME_NAME_FILE}" ]] &&
+        [[ "$(<"${CURRENT_THEME_NAME_FILE}")" == "${THEME}" ]]; then
+        return 0
+    fi
+    atomic_write "${CURRENT_THEME_NAME_FILE}" "${THEME}"
 }
 
 if (($# > 1)); then
@@ -123,49 +372,42 @@ readonly THEME
 readonly TARGET_THEME="${THEMES_DIR}/${THEME}"
 [[ -d "${TARGET_THEME}" ]] || die "Theme '${THEME}' does not exist."
 
+bash "${SCRIPT_DIR}/theme-sync" "${THEME}" ||
+    die "theme-sync failed for '${THEME}'."
+
 for required_file in "${REQUIRED_FILES[@]}"; do
     [[ -f "${TARGET_THEME}/${required_file}" ]] ||
         die "Theme '${THEME}' is incomplete: missing '${required_file}'."
 done
+theme_wallpaper "${TARGET_THEME}" >/dev/null ||
+    die "Theme '${THEME}' is incomplete: missing wallpaper.png or wallpaper.jpg."
 validate_theme
 
 printf 'Applying theme: %s\n' "${THEME}"
 
 mkdir -p "${THEME_STATE_DIR}"
 
-# Each consumer follows this stable path. Once these links exist, changing all
-# theme components is a single atomic symlink rename below.
-atomic_symlink "${THEME_STATE_DIR}/current-theme/colors.lua" \
-    "${CONFIG_DIR}/hypr/current_colors.lua"
-atomic_symlink "${THEME_STATE_DIR}/current-theme/lock.conf" \
-    "${CONFIG_DIR}/hypr/current_lock.conf"
-atomic_symlink "${THEME_STATE_DIR}/current-theme/colors.css" \
-    "${CONFIG_DIR}/quickshell/costa/colors.css"
-atomic_symlink "${THEME_STATE_DIR}/current-theme/kitty-theme.conf" \
-    "${CONFIG_DIR}/kitty/kitty-theme.conf"
-atomic_symlink "${THEME_STATE_DIR}/current-theme/rofi-theme.rasi" \
-    "${CONFIG_DIR}/rofi/rofi-theme.rasi"
-atomic_symlink "${THEME_STATE_DIR}/current-theme/dunstrc" \
-    "${CONFIG_DIR}/dunst/dunstrc"
-atomic_symlink "${THEME_STATE_DIR}/current-theme/gtk-4.0/gtk.css" \
-    "${CONFIG_DIR}/gtk-4.0/gtk.css"
-atomic_symlink "${THEME_STATE_DIR}/current-theme/wallpaper.png" \
-    "${CONFIG_DIR}/hypr/current_wallpaper.png"
+STATE_ALREADY_CURRENT=0
+if theme_state_is_current; then
+    STATE_ALREADY_CURRENT=1
+fi
 
-atomic_symlink "${TARGET_THEME}" "${THEME_STATE_DIR}/current-theme"
+# Point the single canonical theme symlink first so consumer links resolve immediately.
+atomic_symlink "${TARGET_THEME}" "${CURRENT_THEME_LINK}"
+ensure_consumer_symlinks
+record_theme_name
+write_gtk_settings
+write_starship_theme
+write_qt_theme
+deploy_firefox_theme
+write_hyprpaper_conf
+
+if [[ "${STATE_ALREADY_CURRENT}" == 1 ]] && theme_state_is_current; then
+    printf 'Theme %s is already active; configuration state unchanged.\n' "${THEME}"
+    exit 0
+fi
+
 apply_gtk_color_scheme
-
-hyprpaper_temp="$(mktemp "${CONFIG_DIR}/hypr/.hyprpaper.conf.XXXXXX")"
-cat > "${hyprpaper_temp}" <<HYPRPAPER
-wallpaper {
-    monitor =
-    path = ${CONFIG_DIR}/hypr/current_wallpaper.png
-    fit_mode = cover
-}
-splash = false
-HYPRPAPER
-chmod 0644 "${hyprpaper_temp}"
-mv -f "${hyprpaper_temp}" "${CONFIG_DIR}/hypr/hyprpaper.conf"
 
 # SDDM is intentionally an installation-time theme. A desktop user cannot
 # safely mutate /usr/share, and silently skipping that update was misleading.
@@ -192,11 +434,14 @@ if [[ "${RELOAD_DESKTOP}" == 1 && -x "${HOME}/.local/bin/costa-utils" ]]; then
     "${HOME}/.local/bin/costa-utils" --shutdown >/dev/null 2>&1 || true
 fi
 
-if [[ "${RELOAD_DESKTOP}" == 1 ]] &&
-    command -v notify-send >/dev/null 2>&1 &&
-    [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
-    notify-send -i preferences-desktop-theme \
-        "Theme Engine" "Applied '${THEME}' to the desktop." || true
+if [[ "${RELOAD_DESKTOP}" == 1 ]]; then
+    if command -v qs >/dev/null 2>&1 && pgrep -x qs >/dev/null 2>&1; then
+        qs -c costa ipc call stage theme "${THEME}" >/dev/null 2>&1 || true
+    elif command -v notify-send >/dev/null 2>&1 &&
+        [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
+        notify-send -i preferences-desktop-theme \
+            "Theme Engine" "Applied '${THEME}' to the desktop." || true
+    fi
 fi
 
 # Optional personal customization point. Deployment never owns this file.

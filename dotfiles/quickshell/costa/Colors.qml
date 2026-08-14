@@ -7,22 +7,22 @@ import QtQuick
 Singleton {
     id: root
 
-    // Canonical palette from theme pack colors.css (@define-color …).
-    property color background: "#192330"
-    property color backgroundAlt1: "#212E3F"
-    property color backgroundAlt2: "#29394F"
-    property color backgroundAlt3: "#39506D"
-    property color backgroundAlt4: "#4F6B95"
-    property color foreground: "#CDCECF"
-    property color foregroundDim: "#738091"
-    property color softBlue: "#719CD6"
-    property color softCyan: "#63CDCF"
-    property color softGreen: "#81B29A"
-    property color softYellow: "#DBC074"
-    property color softPeach: "#F4A261"
-    property color softLavender: "#9D79D6"
-    property color softRed: "#C94F6D"
-    property color softGrey: "#61758A"
+    // Placeholders until colors.css is loaded from the active theme symlink.
+    property color background: "#101010"
+    property color backgroundAlt1: "#181818"
+    property color backgroundAlt2: "#202020"
+    property color backgroundAlt3: "#282828"
+    property color backgroundAlt4: "#303030"
+    property color foreground: "#e8e8e8"
+    property color foregroundDim: "#888888"
+    property color softBlue: "#5a8fd6"
+    property color softCyan: "#5acfcf"
+    property color softGreen: "#6b9e7a"
+    property color softYellow: "#c9b464"
+    property color softPeach: "#d4a261"
+    property color softLavender: "#9d79d6"
+    property color softRed: "#c94f6d"
+    property color softGrey: "#61758a"
 
     // Compatibility aliases used by the bar modules.
     readonly property color backgroundAlt: backgroundAlt1

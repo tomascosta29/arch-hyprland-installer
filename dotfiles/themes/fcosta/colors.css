@@ -1,4 +1,5 @@
-/** ********** Nordfox Palette ********** **/
+/** ********** fcosta palette (Nordfox-based) — edit here; run theme-sync ********** **/
+@define-color background-deep #131a24;
 @define-color background #192330;
 @define-color background-alt1 #212E3F;
 @define-color background-alt2 #29394F;

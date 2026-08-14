@@ -11,19 +11,25 @@ readonly STATE_DIR="${CONFIG_DIR}/costa"
 readonly MANIFEST_FILE="${STATE_DIR}/managed-files"
 readonly THEME="${1:-fcosta}"
 readonly RELOAD_DESKTOP="${COSTA_DEPLOY_RELOAD:-1}"
-readonly CONFIG_COMPONENTS=(dunst hypr kitty nvim packages paru quickshell rofi scripts systemd themes)
+readonly CONFIG_COMPONENTS=(hypr kitty nvim packages paru quickshell scripts systemd theme-templates themes)
 ACTIVE_MONITOR_PROFILE=""
 SHELL_CONFIG_ENABLED=0
 readonly RETIRED_CONFIG_FILES=(
     hypr/current_colors.conf
+    hypr/current_wallpaper.png
     hypr/hyprland.conf
     hypr/input.conf
     hypr/monitors.conf
     hypr/monitors/monitors-dual-host.conf
     hypr/monitors/monitors-single.conf
+    rofi/config.rasi
+    rofi/rofi-theme.rasi
     themes/catppuccin-macchiato/colors.conf
+    themes/catppuccin-macchiato/rofi-theme.rasi
     themes/fcosta/colors.conf
+    themes/fcosta/rofi-theme.rasi
     themes/tokyo-night/colors.conf
+    themes/tokyo-night/rofi-theme.rasi
     waybar/colors.css
     waybar/config.jsonc
     waybar/modules
@@ -39,6 +45,9 @@ die() {
     exit 1
 }
 
+# shellcheck source=../dotfiles/scripts/lib/firefox.sh
+source "${REPOSITORY_ROOT}/dotfiles/scripts/lib/firefox.sh"
+
 append_tree_manifest() {
     local kind=$1 source_root=$2 destination_prefix=$3 source relative
 
@@ -50,82 +59,40 @@ append_tree_manifest() {
     done < <(find "${source_root}" \( -type f -o -type l \) -print0)
 }
 
-resolve_firefox_profile() {
-    local firefox_root=$1 profiles_ini="${firefox_root}/profiles.ini"
-    local relative
-
-    [[ -f "${profiles_ini}" ]] || return 1
-    relative="$(
-        awk -F= '
-            /^\[Install/ { in_install = 1; next }
-            /^\[/ { in_install = 0 }
-            in_install && $1 == "Default" { print $2; exit }
-        ' "${profiles_ini}"
-    )"
-    if [[ -z "${relative}" ]]; then
-        relative="$(
-            awk -F= '
-                function emit_default() {
-                    if (!emitted && in_profile && is_relative == "1" && is_default == "1" && path != "") {
-                        emitted = 1
-                        print path
-                    }
-                }
-                /^\[Profile/ {
-                    emit_default()
-                    if (emitted) {
-                        exit
-                    }
-                    in_profile = 1
-                    path = is_relative = is_default = ""
-                    next
-                }
-                /^\[/ {
-                    emit_default()
-                    if (emitted) {
-                        exit
-                    }
-                    in_profile = 0
-                    next
-                }
-                in_profile && $1 == "Path" { path = $2 }
-                in_profile && $1 == "IsRelative" { is_relative = $2 }
-                in_profile && $1 == "Default" { is_default = $2 }
-                END {
-                    if (!emitted) {
-                        emit_default()
-                    }
-                }
-            ' "${profiles_ini}"
-        )"
-    fi
-    [[ -n "${relative}" && "${relative}" != /* && "/${relative}/" != *"/../"* ]] ||
-        return 1
-    printf '%s\n' "${relative}"
-}
-
 deploy_firefox_profile() {
-    local firefox_root profile_relative profile_dir source relative
+    local firefox_root profile_relative profile_dir
+    local theme_firefox="${REPOSITORY_ROOT}/dotfiles/themes/${THEME}/firefox"
 
     for firefox_root in \
         "${CONFIG_DIR}/mozilla/firefox" "${HOME}/.mozilla/firefox"; do
         profile_relative="$(resolve_firefox_profile "${firefox_root}" || true)"
         [[ -n "${profile_relative}" ]] || continue
         profile_dir="${firefox_root}/${profile_relative}"
-        mkdir -p "${profile_dir}"
-        cp -a "${REPOSITORY_ROOT}/dotfiles/firefox-profile/." "${profile_dir}/"
+        mkdir -p "${profile_dir}/chrome"
+        if [[ -f "${theme_firefox}/user.js" ]]; then
+            cp -f "${theme_firefox}/user.js" "${profile_dir}/user.js"
+        fi
+        if [[ -d "${theme_firefox}/chrome" ]]; then
+            cp -a "${theme_firefox}/chrome/." "${profile_dir}/chrome/"
+        fi
 
-        while IFS= read -r -d '' source; do
-            relative="${source#"${REPOSITORY_ROOT}/dotfiles/firefox-profile/"}"
+        if [[ -f "${theme_firefox}/user.js" ]]; then
             if [[ "${firefox_root}" == "${CONFIG_DIR}/"* ]]; then
-                printf 'CONFIG\t%s/%s/%s\n' \
-                    "${firefox_root#"${CONFIG_DIR}/"}" "${profile_relative}" "${relative}" \
+                printf 'CONFIG\t%s/%s/user.js\n' \
+                    "${firefox_root#"${CONFIG_DIR}/"}" "${profile_relative}" \
                     >> "${NEW_MANIFEST}"
             fi
-        done < <(
-            find "${REPOSITORY_ROOT}/dotfiles/firefox-profile" \
-                \( -type f -o -type l \) -print0
-        )
+        fi
+        if [[ -d "${theme_firefox}/chrome" ]]; then
+            while IFS= read -r -d '' source; do
+                relative="${source#"${theme_firefox}/chrome/"}"
+                if [[ "${firefox_root}" == "${CONFIG_DIR}/"* ]]; then
+                    printf 'CONFIG\t%s/%s/chrome/%s\n' \
+                        "${firefox_root#"${CONFIG_DIR}/"}" "${profile_relative}" "${relative}" \
+                        >> "${NEW_MANIFEST}"
+                fi
+            done < <(find "${theme_firefox}/chrome" \( -type f -o -type l \) -print0)
+        fi
         return 0
     done
 
@@ -186,6 +153,9 @@ if [[ "${RELOAD_DESKTOP}" == 1 && -x "${BIN_DIR}/costa-utils" ]]; then
     "${BIN_DIR}/costa-utils" --shutdown >/dev/null 2>&1 || true
 fi
 
+# Run theme-sync in the repository so generated pack members exist before copy.
+"${REPOSITORY_ROOT}/dotfiles/scripts/theme-sync" --all
+
 mkdir -p "${STATE_DIR}"
 NEW_MANIFEST="$(mktemp "${STATE_DIR}/.managed-files.XXXXXX")"
 trap 'rm -f "${NEW_MANIFEST}"' EXIT
@@ -198,8 +168,12 @@ if command -v zsh >/dev/null 2>&1; then
     printf '%s\n' \
         'HOME	.zshrc' \
         'CONFIG	starship.toml' >> "${NEW_MANIFEST}"
+elif command -v bash >/dev/null 2>&1; then
+    SHELL_CONFIG_ENABLED=2
+    printf '%s\n' \
+        'HOME	.bashrc' \
+        'CONFIG	starship.toml' >> "${NEW_MANIFEST}"
 fi
-deploy_firefox_profile
 printf 'CONFIG\tmimeapps.list\n' >> "${NEW_MANIFEST}"
 # costa-utils binary + desktop/icons are recorded by install_costa_utils.
 printf '%s\n' \
@@ -244,6 +218,10 @@ ln -sfn "${CONFIG_DIR}/quickshell/costa/scripts/qs-activity" "${BIN_DIR}/qs-acti
 cp -a "${REPOSITORY_ROOT}/dotfiles/mimeapps.list" "${CONFIG_DIR}/mimeapps.list"
 if [[ "${SHELL_CONFIG_ENABLED}" == 1 ]]; then
     cp -a "${REPOSITORY_ROOT}/dotfiles/zshrc" "${HOME}/.zshrc"
+    cp -a "${REPOSITORY_ROOT}/dotfiles/starship/starship.toml" \
+        "${CONFIG_DIR}/starship.toml"
+elif [[ "${SHELL_CONFIG_ENABLED}" == 2 ]]; then
+    cp -a "${REPOSITORY_ROOT}/dotfiles/bashrc" "${HOME}/.bashrc"
     cp -a "${REPOSITORY_ROOT}/dotfiles/starship/starship.toml" \
         "${CONFIG_DIR}/starship.toml"
 fi
@@ -292,6 +270,7 @@ fi
 
 COSTA_THEME_RELOAD="${RELOAD_DESKTOP}" \
     "${CONFIG_DIR}/scripts/theme-select" "${THEME}"
+deploy_firefox_profile
 if [[ "${RELOAD_DESKTOP}" == 1 ]]; then
     # Theme application intentionally shuts down GTK clients so they reload
     # providers; restore the supervised resident only after that final stop.

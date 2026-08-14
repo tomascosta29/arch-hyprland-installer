@@ -3,10 +3,14 @@
 
 set -Eeuo pipefail
 
+readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly CONFIG_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}"
 readonly QUICKSHELL_DIR="${CONFIG_DIR}/quickshell/costa"
 readonly STATE_DIR="${CONFIG_DIR}/costa"
 readonly RELOAD_QUICKSHELL="${COSTA_QUICKSHELL_RELOAD:-1}"
+
+# shellcheck source=lib/atomic.sh
+source "${SCRIPT_DIR}/lib/atomic.sh"
 
 die() {
     printf 'Error: %s\n' "$1" >&2
@@ -29,12 +33,9 @@ source_file="${QUICKSHELL_DIR}/profile-${PROFILE}.json"
 destination="${QUICKSHELL_DIR}/profile.json"
 [[ -f "${source_file}" ]] || die "Missing Quickshell profile '${source_file}'."
 
-temp_file="$(mktemp "${QUICKSHELL_DIR}/.profile.json.XXXXXX")"
-cp "${source_file}" "${temp_file}"
-chmod 0644 "${temp_file}"
-mv -f "${temp_file}" "${destination}"
+atomic_copy "${source_file}" "${destination}"
 mkdir -p "${STATE_DIR}"
-printf '%s\n' "${PROFILE}" > "${STATE_DIR}/install-profile"
+atomic_write "${STATE_DIR}/install-profile" "${PROFILE}"
 
 if [[ "${RELOAD_QUICKSHELL}" == 1 ]] &&
     systemctl --user is-active --quiet quickshell.service 2>/dev/null; then
