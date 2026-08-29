@@ -22,6 +22,47 @@ Singleton {
     property int notifHistoryCount: 0
     property var notifHistory: []
 
+    // Brightness write coalescing. Dragging a slider fires value-changed every
+    // mouse-move; spawning costa-brightness per move would enqueue dozens-hundreds
+    // of subprocesses per drag with completion order unguaranteed. Only the
+    // nominal "main" brightness ("" connector) is coalesced here; per-monitor
+    // writes share the same single-shot timer so a settled final value always
+    // lands, while intermediate moves never spawn.
+    property real lastBrightWrite: 0
+    property real pendingBrightValue: -1
+    property string pendingBrightConnector: ""
+
+    readonly property int brightWriteIntervalMs: 90
+
+    function writeBrightnessNow(value, connector) {
+        root.lastBrightWrite = Date.now();
+        root.pendingBrightValue = -1;
+        root.pendingBrightConnector = "";
+        if (connector) {
+            Quickshell.execDetached([
+                root.scripts + "/costa-brightness",
+                "set-monitor",
+                connector,
+                String(value),
+            ]);
+        } else {
+            Quickshell.execDetached([root.scripts + "/costa-brightness", value + "%"]);
+        }
+    }
+
+    Timer {
+        id: brightWriteTimer
+
+        interval: root.brightWriteIntervalMs
+        onTriggered: {
+            if (root.pendingBrightValue < 0)
+                return;
+            // Keep the last requested value, coalescing a continuous drag into
+            // at most one spawn per interval, then a final trailing-edge write.
+            root.writeBrightnessNow(root.pendingBrightValue, root.pendingBrightConnector);
+        }
+    }
+
     function refreshState() {
         dndProc.running = true;
         brightnessProc.running = true;
@@ -106,24 +147,21 @@ Singleton {
 
     function setBrightness(percent) {
         const value = Math.round(Math.max(0, Math.min(100, percent)));
-        Quickshell.execDetached([root.scripts + "/costa-brightness", value + "%"]);
+        // Update live UI state immediately, coalesce the actual backlight write.
         root.brightness = value;
         const monitors = root.brightnessMonitors.slice();
         for (let index = 0; index < monitors.length; index++)
             monitors[index] = Object.assign({}, monitors[index], { brightness: value });
         root.brightnessMonitors = monitors;
+        root.pendingBrightValue = value;
+        root.pendingBrightConnector = "";
+        brightWriteTimer.restart();
         if (!root.brightnessDragging)
             StageBus.queueBrightness(value);
     }
 
     function setMonitorBrightness(connector, percent) {
         const value = Math.round(Math.max(0, Math.min(100, percent)));
-        Quickshell.execDetached([
-            root.scripts + "/costa-brightness",
-            "set-monitor",
-            connector,
-            value + "",
-        ]);
         const monitors = root.brightnessMonitors.slice();
         for (let index = 0; index < monitors.length; index++) {
             if (monitors[index].connector === connector) {
@@ -132,14 +170,16 @@ Singleton {
             }
         }
         root.brightnessMonitors = monitors;
-        if (!root.brightnessDragging && monitors.length > 0) {
+        root.pendingBrightValue = value;
+        root.pendingBrightConnector = connector;
+        brightWriteTimer.restart();
+        if (!root.brightnessDragging && root.monitorBrightnessDragging.length === 0) {
             let sum = 0;
             for (let index = 0; index < monitors.length; index++)
                 sum += monitors[index].brightness;
-            root.brightness = sum / monitors.length;
-        }
-        if (!root.brightnessDragging && root.monitorBrightnessDragging.length === 0)
+            root.brightness = monitors.length > 0 ? sum / monitors.length : value;
             StageBus.queueBrightness(value);
+        }
     }
 
     function toggleNightLight() {

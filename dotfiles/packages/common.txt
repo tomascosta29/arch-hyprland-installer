@@ -67,6 +67,7 @@ quickshell
 sbctl
 sddm
 slurp
+socat
 sound-theme-freedesktop
 sudo
 tesseract
