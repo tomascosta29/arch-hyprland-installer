@@ -23,6 +23,9 @@ PopupWindow {
     readonly property bool dnd: SettingsBus.dnd
     readonly property bool nightLight: SettingsBus.nightLight
     readonly property real brightness: SettingsBus.brightness
+    // Per-second tick so caffeine readouts that use Date.now() (non-notifyable)
+    // re-evaluate live instead of freezing until the next open/refresh.
+    property int clockTick: 0
     property bool brightnessDragging: false
     property bool volumeDragging: false
     property bool inputVolumeDragging: false
@@ -134,7 +137,9 @@ PopupWindow {
         if (!root.anchorItem)
             return;
         root.anchor.updateAnchor();
-        root.refreshState();
+        // refreshState() is triggered by onVisibleChanged -> else branch when
+        // visible flips true below; calling it here too would double every
+        // open with two identical 7-process bursts.
         root.visible = true;
         focusGrab.active = true;
     }
@@ -332,6 +337,7 @@ PopupWindow {
     }
 
     function caffeineSubtitle() {
+        root.clockTick; // re-evaluate each tick while visible (Date.now is non-notifyable)
         if (!root.persistentState.caffeine)
             return "Disabled";
         if (!root.persistentState.caffeineUntil)
@@ -496,6 +502,16 @@ PopupWindow {
         function onConnectivityChanged() {
             root.deviceCatalogRevision++;
         }
+    }
+
+    Timer {
+        // While the popup is open, tick once per second so caffeine "X min left"
+        // readouts and the duration-pill selection track real time (Date.now()
+        // alone cannot trigger re-evaluation).
+        interval: 1000
+        running: root.visible
+        repeat: true
+        onTriggered: root.clockTick++
     }
 
     Rectangle {

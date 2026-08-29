@@ -10,6 +10,7 @@ return {
 				"goimports",
 				"golangci-lint",
 				"prettier",
+				"prettierd",
 				"ruff",
 				"shellcheck",
 				"shfmt",
@@ -37,7 +38,7 @@ return {
 		opts = {
 			formatters_by_ft = {
 				bash = { "shfmt" },
-				go = { "gofumpt", "goimports", "gofmt", stop_after_first = true },
+				go = { "gofumpt", "goimports", "gofmt" },
 				javascript = { "prettierd", "prettier", stop_after_first = true },
 				javascriptreact = { "prettierd", "prettier", stop_after_first = true },
 				json = { "prettierd", "prettier", stop_after_first = true },

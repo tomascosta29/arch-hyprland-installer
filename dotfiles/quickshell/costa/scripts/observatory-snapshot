@@ -292,8 +292,15 @@ if [[ -n "${interface}" && -r "/sys/class/net/${interface}/statistics/rx_bytes" 
 
   if [[ -r "${state_file}" ]]; then
     read -r interface_old rx_old tx_old timestamp_old < "${state_file}" || true
-    if [[ "${interface_old:-}" == "${interface}" ]] && (( timestamp_now > ${timestamp_old:-0} )); then
+    # Guard against a stale/corrupted state file: a non-numeric timestamp would
+    # otherwise evaluate as 0 and silently collapse rx_bps/tx_bps to 0.
+    if [[ "${interface_old:-}" == "${interface}" ]] &&
+        [[ "${rx_old:-}" =~ ^[0-9]+$ ]] &&
+        [[ "${tx_old:-}" =~ ^[0-9]+$ ]] &&
+        [[ "${timestamp_old:-}" =~ ^[0-9]+$ ]] &&
+        (( timestamp_now > timestamp_old )); then
       elapsed=$((timestamp_now - timestamp_old))
+      (( elapsed > 0 )) || elapsed=1
       rx_bps=$(( (rx_now - rx_old) * 1000 / elapsed ))
       tx_bps=$(( (tx_now - tx_old) * 1000 / elapsed ))
       (( rx_bps >= 0 )) || rx_bps=0

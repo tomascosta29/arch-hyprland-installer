@@ -240,7 +240,11 @@ Item {
                 target: PowerBus
 
                 function onToggleRequested() {
-                    powerPopup.toggle();
+                    // Only the primary bar's control center owns the power menu;
+                    // skip on secondary bars so every monitor's Connection doesn't
+                    // fire a toggle per request.
+                    if (root.primary)
+                        powerPopup.toggle();
                 }
             }
         }

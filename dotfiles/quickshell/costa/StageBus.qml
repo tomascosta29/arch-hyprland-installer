@@ -287,7 +287,13 @@ Singleton {
         interval: 2000
         running: true
         repeat: true
-        onTriggered: root.mediaRevision++
+        // Only re-derive the player list while MPRIS is actually publishing
+        // players; with none present the binding recompute below is pure waste
+        // and fires every 2s for the whole process lifetime.
+        onTriggered: {
+            if (Mpris.players.values.length > 0)
+                root.mediaRevision++;
+        }
     }
 
     Timer {

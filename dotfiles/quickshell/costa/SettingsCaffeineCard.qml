@@ -70,11 +70,14 @@ Rectangle {
                         width: (parent.width - parent.spacing * 3) / 4
                         height: 34
 
-                        readonly property bool selected: popup.persistentState.caffeine
-                            && ((modelData.minutes === 0 && !popup.persistentState.caffeineUntil)
-                                || (modelData.minutes > 0
-                                    && popup.persistentState.caffeineUntil > 0
-                                    && Math.abs(popup.persistentState.caffeineUntil - Math.floor(Date.now() / 1000) - modelData.minutes * 60) < 120))
+                        readonly property bool selected: {
+                            popup.clockTick; // re-evaluate each second (Date.now is non-notifyable)
+                            return popup.persistentState.caffeine
+                                && ((modelData.minutes === 0 && !popup.persistentState.caffeineUntil)
+                                    || (modelData.minutes > 0
+                                        && popup.persistentState.caffeineUntil > 0
+                                        && Math.abs(popup.persistentState.caffeineUntil - Math.floor(Date.now() / 1000) - modelData.minutes * 60) < 120));
+                        }
 
                         Rectangle {
                             anchors.fill: parent
