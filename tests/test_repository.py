@@ -497,7 +497,7 @@ class ThemeTests(unittest.TestCase):
                     "gtk-4.0/gtk.css": "costa/current-theme/gtk-4.0/gtk.css",
                     "hypr/current_wallpaper": "costa/current-theme/wallpaper.png",
                 }
-                for destination, target in consumers.items():
+                for destination in consumers:
                     path = config / destination
                     if path.is_symlink():
                         state[destination] = os.readlink(path)
