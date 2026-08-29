@@ -455,12 +455,23 @@ PopupWindow {
         SettingsBus.active = root.visible;
         if (!root.visible) {
             focusGrab.active = false;
+            // Reset section-expansion flags.
             root.audioExpanded = false;
             root.networkExpanded = false;
             root.displayExpanded = false;
             root.mediaExpanded = false;
             root.focusExpanded = false;
             root.caffeineExpanded = false;
+            // Reset in-flight drag flags. If the popup hides mid-drag (focus
+            // grab cleared via Esc/global keybind while the pointer is still
+            // pressed, so onReleased never fires), the *Dragging flags stay
+            // true and the next open early-returns from the brightness/monitor
+            // refresh Procs, freezing the sliders on a stale value. Mirror the
+            // expanded flags here so a fresh open always re-polls state.
+            root.brightnessDragging = false;
+            root.volumeDragging = false;
+            root.inputVolumeDragging = false;
+            root.monitorBrightnessDragging = "";
         } else {
             root.refreshState();
         }

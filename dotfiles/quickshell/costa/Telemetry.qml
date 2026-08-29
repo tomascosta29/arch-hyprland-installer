@@ -35,11 +35,31 @@ Singleton {
     property string updateState: "checking"
     property real previousCpuTotal: -1
     property real previousCpuIdle: -1
+    property var procStartedAt: ({})
+    property int watchdogTick: 0
+
+    // Generous per-collector timeouts: each is well above its cadence. If a
+    // collector hangs (stuck /sys read, mounted-volume df, update check), force
+    // its Process down so the next scheduled restart() can bring it back. This
+    // prevents a single hung subprocess from freezing the bar metrics forever.
+    readonly property int systemTimeoutMs: 30000
+    readonly property int statusTimeoutMs: 90000
+    readonly property int weatherTimeoutMs: 90000
+    readonly property int packageTimeoutMs: 120000
 
     function restart(proc) {
         if (proc.running)
             return;
         proc.running = true;
+    }
+
+    function killIfStale(proc, id, timeoutMs) {
+        const started = root.procStartedAt[id] || 0;
+        if (proc.running && started > 0 && Date.now() - started > timeoutMs) {
+            console.warn("Telemetry collector timed out; restarting:", id);
+            // running=false terminates the subprocess; the next restart() re-arms it.
+            proc.running = false;
+        }
     }
 
     function refreshAll() {
@@ -150,6 +170,7 @@ Singleton {
 
         command: ["bash", Quickshell.env("HOME") + "/.config/quickshell/costa/scripts/telemetry", "system"]
         running: true
+        onStarted: root.procStartedAt["system"] = Date.now()
         stdout: StdioCollector {
             onStreamFinished: root.updateSystem(text)
         }
@@ -160,6 +181,7 @@ Singleton {
 
         command: ["bash", Quickshell.env("HOME") + "/.config/quickshell/costa/scripts/weather"]
         running: true
+        onStarted: root.procStartedAt["weather"] = Date.now()
         stdout: StdioCollector {
             onStreamFinished: root.updateWeather(text)
         }
@@ -170,6 +192,7 @@ Singleton {
 
         command: ["bash", Quickshell.env("HOME") + "/.config/quickshell/costa/scripts/telemetry", "status"]
         running: true
+        onStarted: root.procStartedAt["status"] = Date.now()
         stdout: StdioCollector {
             onStreamFinished: root.updateStatus(text)
         }
@@ -180,6 +203,7 @@ Singleton {
 
         command: [Quickshell.env("HOME") + "/.config/scripts/check_updates"]
         running: true
+        onStarted: root.procStartedAt["package"] = Date.now()
         stdout: StdioCollector {
             onStreamFinished: root.updatePackages(text)
         }
@@ -189,7 +213,14 @@ Singleton {
         interval: 5000
         running: true
         repeat: true
-        onTriggered: root.restart(systemProc)
+        onTriggered: {
+            root.watchdogTick++;
+            root.killIfStale(systemProc, "system", root.systemTimeoutMs);
+            root.killIfStale(statusProc, "status", root.statusTimeoutMs);
+            root.killIfStale(weatherProc, "weather", root.weatherTimeoutMs);
+            root.killIfStale(packageProc, "package", root.packageTimeoutMs);
+            root.restart(systemProc);
+        }
     }
 
     Timer {

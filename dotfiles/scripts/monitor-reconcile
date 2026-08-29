@@ -20,6 +20,11 @@ reconcile() {
 }
 
 [[ -S "${SOCKET}" ]] || exit 0
+if ! command -v socat >/dev/null 2>&1; then
+    # socat is not part of the package policy; degrade gracefully instead of
+    # letting the supervised service loop in `failed` (Restart=on-failure).
+    exit 0
+fi
 reconcile
 socat -U - "UNIX-CONNECT:${SOCKET}" |
     while IFS= read -r event; do

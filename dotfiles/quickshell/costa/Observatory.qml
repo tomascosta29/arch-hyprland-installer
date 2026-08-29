@@ -8,7 +8,13 @@ Singleton {
     id: root
 
     readonly property int refreshInterval: 10000
-    readonly property int refreshTimeout: 8000
+    // observatory-snapshot can walk up to 80/120 descendant PIDs, each doing a
+    // readlink plus up to 3 git invocations guarded only by per-command 1s
+    // timeouts (no aggregate deadline), so a slow but legitimate run can exceed
+    // several seconds. The old 8s watchdog false-positive killed in-flight
+    // snapshots on busy hosts, causing perpetual restart churn. Raise well above
+    // the realistic worst case; staleAfter still bounds genuinely-hung runs.
+    readonly property int refreshTimeout: 60000
     readonly property int staleAfter: 30000
     property var snapshot: root.emptySnapshot()
     property bool healthy: false

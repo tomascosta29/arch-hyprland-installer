@@ -16,6 +16,7 @@ readonly REQUIRED_FILES=(
     gtk-4.0/gtk.css
     kitty-theme.conf
     lock.conf
+    qt6ct-colors.conf
 )
 
 theme_wallpaper() {
@@ -139,7 +140,13 @@ apply_gtk_color_scheme() {
 
 write_starship_theme() {
     local source="${TARGET_THEME}/starship.toml"
-    [[ -f "${source}" ]] || return 0
+    # starship.toml is flavor-conditional (the light flavor omits Starship), so
+    # a missing member is not an error -- but it must not silently pass either.
+    if [[ ! -f "${source}" ]]; then
+        printf 'Info: theme has no starship.toml; skipping Starship prompt (%s).\n' \
+            "${TARGET_THEME##*/}" >&2
+        return 0
+    fi
     atomic_copy "${source}" "${CONFIG_DIR}/starship.toml"
 }
 

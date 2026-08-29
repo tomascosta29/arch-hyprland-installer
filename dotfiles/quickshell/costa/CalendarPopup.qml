@@ -88,8 +88,12 @@ PopupWindow {
     }
 
     function dayOfYearFor(date) {
-        const start = new Date(date.getFullYear(), 0, 0);
-        return Math.floor((date - start) / 86400000);
+        // Compute in UTC to avoid DST skew: after spring-forward a local-time
+        // span contains a 23-hour day, which would undercount the day-of-year.
+        // Match daysBetween() below and use whole-UTC-day epoch math.
+        const start = Date.UTC(date.getFullYear(), 0, 0);
+        const end = Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
+        return Math.round((end - start) / 86400000);
     }
 
     function daysBetween(from, to) {

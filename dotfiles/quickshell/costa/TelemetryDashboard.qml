@@ -11,6 +11,8 @@ Singleton {
     property bool loading: false
     property int revision: 0
     property var data: ({})
+    property real startedAt: 0
+    readonly property int timeoutMs: 15000
 
     function emptyData() {
         return {
@@ -66,6 +68,7 @@ Singleton {
         id: dashboardProc
 
         command: ["bash", Quickshell.env("HOME") + "/.config/quickshell/costa/scripts/telemetry", "dashboard"]
+        onStarted: root.startedAt = Date.now()
         stdout: StdioCollector {
             onStreamFinished: root.parse(text)
         }
@@ -76,6 +79,15 @@ Singleton {
         interval: 3000
         running: root.active
         repeat: true
-        onTriggered: root.refresh()
+        onTriggered: {
+            // If the dashboard collector hangs, force it down so the next
+            // refresh() re-arms it; otherwise the loading spinner spins forever
+            // and the view freezes until shell reload.
+            if (dashboardProc.running && root.startedAt > 0 && Date.now() - root.startedAt > root.timeoutMs) {
+                console.warn("Telemetry dashboard collector timed out; restarting");
+                dashboardProc.running = false;
+            }
+            root.refresh();
+        }
     }
 }
