@@ -92,6 +92,10 @@ Scope {
                 }
             }
         }
+        // If costa-brightness fails with no output the collector's
+        // onStreamFinished never fires; clear the announce flag on exit so a
+        // stale `announce=true` cannot leak into the next unrelated invocation.
+        onExited: brightnessToastProc.announce = false
     }
 
     IpcHandler {

@@ -14,9 +14,24 @@ Item {
     Connections {
         target: Hyprland
         function onRawEvent(event) {
-            root.rev++;
+            // Only workspace-observable changes must bump the dirty flag. Filtering
+            // avoids re-scanning all pills on unrelated high-frequency events
+            // (focusedwindow churn, mouse, etc.). Each helper re-derives the full
+            // workspace map, so minimizing bumps matters on busy compositors.
+            const name = (typeof event === "string" ? event : (event && event.name)) || "";
+            for (let index = 0; index < RELEVANT_EVENTS.length; index++) {
+                if (name.startsWith(RELEVANT_EVENTS[index])) {
+                    root.rev++;
+                    return;
+                }
+            }
         }
     }
+
+    readonly property var RELEVANT_EVENTS: [
+        "workspace", "focusedmon", "urgent", "openwindow",
+        "closewindow", "activewindow", "renameworkspace",
+    ]
 
     Rectangle {
         id: pill

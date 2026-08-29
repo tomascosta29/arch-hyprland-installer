@@ -230,7 +230,7 @@ ensure_generated_wallpaper() {
     local wallpaper="${theme_dir}/wallpaper.png"
     local custom_marker="${theme_dir}/.wallpaper-custom"
     local marker="${theme_dir}/.wallpaper-generated"
-    local hex generator
+    local hex generator expected
     local width=1920
     local height=1080
 
@@ -246,11 +246,21 @@ ensure_generated_wallpaper() {
     generator="${SCRIPT_DIR}/lib/solid-wallpaper.py"
     [[ -f "${generator}" ]] || die "Missing wallpaper generator '${generator}'"
 
+    # Skip regeneration when a previous run already produced this exact solid
+    # wallpaper; otherwise every theme-sync recomputes a 1920x1080 PNG even when
+    # nothing changed.
+    expected="solid ${hex} ${width}x${height}"
+    if [[ -f "${wallpaper}" && -f "${marker}" &&
+        "$(cat "${marker}" 2>/dev/null || true)" == "${expected}" ]]; then
+        rm -f "${theme_dir}/wallpaper.jpg"
+        return 0
+    fi
+
     python3 "${generator}" "${wallpaper}.tmp" "${hex}" "${width}" "${height}" ||
         die "Failed to generate solid wallpaper for '${theme_dir}'"
-    mv -f "${wallpaper}.tmp" "${wallpaper}"
+    atomic_write "${marker}" "${expected}"
+    atomic_copy "${wallpaper}.tmp" "${wallpaper}"
     rm -f "${theme_dir}/wallpaper.jpg"
-    atomic_write "${marker}" "solid ${hex} ${width}x${height}"
 }
 
 if (($# != 1)); then

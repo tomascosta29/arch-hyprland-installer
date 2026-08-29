@@ -436,6 +436,14 @@ fi
 
 if [[ "${RELOAD_DESKTOP}" == 1 ]]; then
     if command -v qs >/dev/null 2>&1 && pgrep -x qs >/dev/null 2>&1; then
+        # The IPC below drives the "Theme applied" toast. A restart just issued
+        # above means the freshly-spawned qs process may not be ready to receive
+        # it yet, so wait for the session service to be active (bounded) before
+        # sending, instead of noping out against a mid-reload process.
+        for _attempt in {1..10}; do
+            systemctl --user is-active --quiet quickshell.service 2>/dev/null && break
+            sleep 0.2
+        done
         qs -c costa ipc call stage theme "${THEME}" >/dev/null 2>&1 || true
     elif command -v notify-send >/dev/null 2>&1 &&
         [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
